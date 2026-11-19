@@ -3,39 +3,26 @@ label = "Put marks in the front"
 revertOriginal = _G.revertOriginal
 
 function run(model, num)
-    local t = { 
-        label = "put marks in the front",
-	    pno = model.pno,
-	    original = model:page():clone(),
-	    undo = revertOriginal,
-    }
-    t.redo = function(t, doc)
-    local p = doc[t.pno]
-    local objects = {}
-    local marks = {}
-
-    for objno, obj, _, layer in p:objects() do
-        if obj:get("markshape") ~= "undefined" and (num == 1 or p:select(objno)) then
-            table.insert(marks, {p:layerOf(objno), obj:clone(), p:select(objno)})
-        else
-            table.insert(objects, {p:layerOf(objno), obj:clone(),p:select(objno)})
-        end
+    local p = model:page()
+    local objects, marks = {}, {}
+    for i, obj, sel, layer in p:objects() do
+        local dest = objects
+        if obj:get("markshape") ~= "undefined" and (num == 1 or sel) then dest = marks end
+        dest[#dest+1] = {obj=obj:clone(), layer=layer, sel=sel, index=i}
     end
-
-    p:deselectAll()
-
-    local i = 1
-        for _, obj in ipairs(objects) do
-            p:replace(i, obj[2])
-            p:setLayerOf(i, obj[1])
-            p:setSelect(i, obj[3]) 
-            i = i + 1
-        end
-        for _, obj in ipairs(marks) do
-            p:replace(i, obj[2])
-            p:setLayerOf(i, obj[1])
-            p:setSelect(i, obj[3]) 
-            i = i + 1
+    if #marks == 0 or #objects == 0 or marks[1].index > objects[#objects].index then return end
+    local t = {label=methods[num].label, pno=model.pno, vno=model.vno,
+               original=p:clone(), undo=revertOriginal}
+    function t:redo(doc)
+        local page = doc[self.pno]
+        local i = 0
+        for _, list in ipairs({objects, marks}) do
+            for _, entry in ipairs(list) do
+                i = i+1
+                page:replace(i, entry.obj)
+                page:setLayerOf(i, entry.layer)
+                page:setSelect(i, entry.sel)
+            end
         end
     end
     model:register(t)

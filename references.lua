@@ -5,13 +5,13 @@ local no_references_layer = "no_references"
 ----------------------------------------------------------------------
 -- adding objects before every run of latex ---------------------
 
--- saving the old function
-function _G.MODEL:references_backup_runLatex() end
-_G.MODEL.references_backup_runLatex = _G.MODEL.runLatex
-
-function _G.MODEL:runLatex()
-   refresh_references(self)
-   return self:references_backup_runLatex()
+-- Ipe re-executes this file when reloading ipelets.
+if not _G.MODEL.references_backup_runLatex then
+   _G.MODEL.references_backup_runLatex = _G.MODEL.runLatex
+   function _G.MODEL:runLatex()
+      refresh_references(self)
+      return self:references_backup_runLatex()
+   end
 end
 
 function is_presentation(model)
@@ -29,72 +29,65 @@ function is_presentation(model)
 end
 
 function refresh_references(model)
-   local p1 = model.doc[1]
-
-   if page_has_layer(p1, bg_layer) then
-      local objects = find_objects(model)
-      print_on_every_page(model, objects)
-   else
-      if #model.doc > 1 and is_presentation(model) then 
-         p1:addLayer(bg_layer)
-         make_layer_visible(p1, bg_layer)
-         model:setPage()
-      end
-   end
-end
-
-function find_objects(model)
-   res = {}
-   p1 = model.doc[1]
-   for i, obj, sel, layer in p1:objects() do
-      if layer == bg_layer then
-	    res[#res+1] = obj
-      end
-   end
-   
-   return res
-end
-
-
-function print_on_every_page(model, objects)
    local doc = model.doc
-   -- first create the clones
-   local clones = {}
-   for i = 2, #doc do
-      local clone_objs = {}
-      for j, obj in ipairs(objects) do
-	 clone_objs[j] = obj:clone()
+   local first = doc[1]
+   local pages = {}
+   if not page_has_layer(first, bg_layer) then
+      if #doc == 1 or not is_presentation(model) then return end
+      local page = first:clone()
+      page:addLayer(bg_layer)
+      make_layer_visible(page, bg_layer)
+      pages[1] = page
+   else
+      local sources = {}
+      for _, obj, _, layer in first:objects() do
+         if layer == bg_layer then sources[#sources+1] = obj end
       end
-      clones[i] = clone_objs
-   end
-   
-   -- then add the clones
-   for i = 2, #doc do
-
-      local p = doc[i]
-      if not page_has_layer(p, no_references_layer) then 
-         -- if the layer does not exists, create it
-         if not page_has_layer(p, bg_layer) then
-            p:addLayer(bg_layer)
-            make_layer_visible(p, bg_layer)
+      for i = 2, #doc do
+         local original = doc[i]
+         if not page_has_layer(original, no_references_layer) then
+            local has_layer = page_has_layer(original, bg_layer)
+            local active = false
+            for view = 1, original:countViews() do
+               if original:active(view) == bg_layer then active = true break end
+            end
+            -- A view's active layer must exist and remain editable.
+            local wanted = #sources > 0 or active
+            local matches = has_layer == wanted
+            if has_layer and original:isLocked(bg_layer) == active then matches = false end
+            local count = 0
+            for _, obj, _, layer in original:objects() do
+               if layer == bg_layer then
+                  count = count + 1
+                  if not sources[count] or obj:xml() ~= sources[count]:xml() then matches = false end
+               end
+            end
+            if not matches or count ~= #sources then
+               local page = original:clone()
+               if has_layer then clear_layer(page, bg_layer) end
+               if wanted then
+                  if not has_layer then
+                     page:addLayer(bg_layer)
+                     make_layer_visible(page, bg_layer)
+                  end
+                  page:setLocked(bg_layer, not active)
+                  for _, obj in ipairs(sources) do page:insert(nil, obj, nil, bg_layer) end
+               else
+                  page:removeLayer(bg_layer)
+               end
+               pages[i] = page
+            end
          end
-         
-         -- lock the layer
-         p:setLocked(bg_layer, true)
-
-         -- remove all objects from the layer
-         clear_layer(p, bg_layer)
-
-         -- add the objects to the layer
-         for j = 1, #objects do
-            p:insert(nil, clones[i][j], nil, bg_layer)
-         end
-
-         if #objects == 0 then p:removeLayer(bg_layer) end
       end
    end
+   if not _G.next(pages) then return end
+   local t = {label="refresh reference layers", pno=model.pno, vno=model.vno}
+   function t:redo(document)
+      for i, page in pairs(pages) do pages[i] = document:set(i, page) end
+   end
+   t.undo = t.redo
+   model:register(t)
 end
-
 
 -- make a layer visible on all views of a page
 function make_layer_visible(p, layer)

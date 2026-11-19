@@ -148,7 +148,7 @@ local name_map = {
 }
 
 function find_ipelet(name)
-	for _, ipelet in pairs(_G.ipelets) do
+	for _, ipelet in pairs(_G.ipelets or {}) do
 	   if ipelet.name == name then
 		  return(ipelet)
 	   end
@@ -163,7 +163,7 @@ local by_key = false
 
 function print_on_terminal(d)
     button = true
-    d:accept()
+    d:accept(true)
 end
 
 function sort_by_shortcut(d)
@@ -179,10 +179,11 @@ end
 
 function run(model)
     saved_shortcuts = {}
-    saved_shortcuts_by_name = {}
+    saved_shortcuts_by_key = {}
+    by_key = false
     for label, shortcut in pairs(_G.shortcuts) do
         local name = label
-        if string.find(name, "ipelet_") then
+        if name:match("^ipelet_%d+_") then
             name = name:gsub("^ipelet_%d+_", "")
             local ipelet = find_ipelet(name)
             if ipelet ~= nil then 
@@ -190,7 +191,7 @@ function run(model)
                     name = ipelet.label
                 end
                 if ipelet.methods ~= nil then
-                    local number = tonumber(label:gsub("%D", ""))
+                    local number = tonumber(label:match("^ipelet_(%d+)_"))
                     if ipelet.methods[number] ~= nil then
                         name = "(" .. name ..  ") " .. ipelet.methods[number].label
                     end
@@ -202,7 +203,8 @@ function run(model)
             end
         end
         name = name:gsub("&&", "&")
-        shortcut = shortcut:gsub("+", " + ")
+        if _G.type(shortcut) == "table" then shortcut = table.concat(shortcut, ", ") end
+        shortcut = shortcut:gsub("%+", " + ")
         saved_shortcuts[#saved_shortcuts + 1] = name .. ": '" .. shortcut .."' (shortcuts." .. label .. ")\n"
         saved_shortcuts_by_key[#saved_shortcuts_by_key + 1] = "'" .. shortcut .. "': " .. name .. " (shortcuts." .. label .. ")\n"
     end
@@ -218,15 +220,18 @@ end)
     local s = table.concat(saved_shortcuts, "\n")
     s = s:gsub("\n$", "")
 
-    d = ipeui.Dialog(win, "Shortcuts")
+    local d = ipeui.Dialog(model.ui:win(), "Shortcuts")
     d:add("list", "list", {}, 2, 1)
     d:set("list", saved_shortcuts)
     d:addButton("ok", "Ok", "accept")
     d:addButton("sort", "Change sorting", sort_by_shortcut)
-    d:addButton("copy", "Copy to clipboard", "reject")
+    d:addButton("copy", "Copy to clipboard", function(dialog)
+        local list = by_key and saved_shortcuts_by_key or saved_shortcuts
+        model.ui:setClipboard(table.concat(list, "\n"))
+        dialog:accept(true)
+    end)
     d:addButton("print", "Print on terminal", print_on_terminal)
-    copy = d:execute(prefs.latexlog_size)
-    if not copy then model.ui:setClipboard(s) end
+    d:execute(prefs.latexlog_size)
     if button then 
         print(s)
         button = false

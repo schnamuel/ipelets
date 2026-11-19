@@ -3,58 +3,53 @@ label = "polygons"
 function close_polygon(model)
     local p = model:page()
     local selection = model:selection()
-    local t = {
-        label = "close polygon",
-        pno = model.pno,
-       selection = selection,
-       original = p:clone(),
-       undo = _G.revertOriginal
-     }
-    t.redo = function (t, doc)
-        for _,i in ipairs(selection) do
-            if p[i]:type() == "path" then
-                if not string.find(p[i]:xml(), "h\r?\n</path>") then
-                local xml = p[i]:xml():gsub("</path>", "h\n</path>")
-                print(xml)
-			    local obj = _G.ipe.Object(xml)
-                p:replace(i, obj)
-                end
+    local final = p:clone()
+    local changed = false
+    for _, i in ipairs(selection) do
+        if final[i]:type() == "path" then
+            local shape = final[i]:shape()
+            local open = false
+            for _, curve in ipairs(shape) do
+                if curve.type == "curve" and not curve.closed then curve.closed, open = true, true end
+            end
+            if open then
+                final[i]:setShape(shape)
+                final:invalidateBBox(i)
+                changed = true
             end
         end
     end
-    model:register(t) 
- end
+    if not changed then return end
+    local t = {label="close polygon", pno=model.pno, vno=model.vno, page=final}
+    function t:redo(doc) self.page = doc:set(self.pno, self.page) end
+    t.undo = t.redo
+    model:register(t)
+end
 
- function reverse_arrows(model)
+function reverse_arrows(model)
     local p = model:page()
-    local selection = model:selection()
-    local t = {
-        label = "reverse arrows",
-        pno = model.pno,
-       selection = selection,
-       original = p:clone(),
-       undo = _G.revertOriginal
-     }
-    t.redo = function (t, doc)
-        for _,i in ipairs(selection) do
-            if p[i]:type() == "path" then
-                local farr = p[i]:get("farrow")
-                local rarr = p[i]:get("rarrow")
-                if farr then
-                    p[i]:set("rarrow",true)
-                else
-                    p[i]:set("rarrow",false)
-                end
-                if rarr then
-                    p[i]:set("farrow",true)
-                else
-                    p[i]:set("farrow",false)
-                end
+    local paths = {}
+    for _, i in ipairs(model:selection()) do
+        if p[i]:type() == "path" and (p[i]:get("farrow") or p[i]:get("rarrow")) then
+            paths[#paths+1] = i
+        end
+    end
+    if #paths == 0 then return end
+    local t = {label="reverse arrows", pno=model.pno, vno=model.vno}
+    function t:redo(doc)
+        local page = doc[self.pno]
+        for _, i in ipairs(paths) do
+            for _, property in ipairs({"arrow", "arrowsize", "arrowshape"}) do
+                local f, r = "f" .. property, "r" .. property
+                local forward, reverse = page[i]:get(f), page[i]:get(r)
+                page:setAttribute(i, f, reverse)
+                page:setAttribute(i, r, forward)
             end
         end
     end
-    model:register(t) 
- end
+    t.undo = t.redo
+    model:register(t)
+end
 
  methods = {
     { label = "close polygon", run = close_polygon},

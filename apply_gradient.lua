@@ -120,10 +120,9 @@ local function find_gradient_sheet(sheets)
   for i = 1, sheets:count() do
     local s = sheets:sheet(i)
     if s:name() == STYLE_NAME then
-      return i, s
+      return s
     end
   end
-  return nil, nil
 end
 
 local function make_sheet(definitions)
@@ -147,36 +146,25 @@ local function make_sheet(definitions)
 end
 
 local function updated_sheets(sheets, definitions)
-  local index, existing = find_gradient_sheet(sheets)
-  local target
-
-  if existing then
-    target = existing:clone()
-  else
-    target = ipe.Sheet()
-    target:setName(STYLE_NAME)
-  end
-
-  local generated = make_sheet(definitions)
-
-  for name in pairs(definitions) do
-    target:remove("gradient", name)
-    target:addFrom(generated, "gradient", name)
-  end
-
   local updated = sheets:clone()
-
-  if index then
-    updated:remove(index)
-    updated:insert(index, target)
+  local target = find_gradient_sheet(updated)
+  local generated = make_sheet(definitions)
+  if target then
+    for name in pairs(definitions) do
+      target:addFrom(generated, "gradient", name)
+    end
   else
-    updated:insert(1, target)
+    updated:insert(1, generated)
   end
 
   return updated
 end
 
 local function process_page(page, c1, c2, hard, definitions)
+  -- Styles are shared by every page. Distinct stops at the same coordinates
+  -- need distinct names so a current-page edit cannot recolor other arrows.
+  local colors = (c1 .. "_" .. c2):gsub(" ", "_"):gsub("%.", "p")
+  local suffix = "_" .. colors .. (hard and "_hard" or "")
   local newpage = page:clone()
   local changed, skipped = 0, 0
 
@@ -192,7 +180,7 @@ local function process_page(page, c1, c2, hard, definitions)
           p, q = q, p
         end
 
-        local name = gradient_name(p, q)
+        local name = gradient_name(p, q) .. suffix
         definitions[name] = gradient_xml(name, c1, c2, p, q, hard)
 
         newpage:setAttribute(i, "strokegradient", name)
@@ -254,8 +242,7 @@ local function apply_gradients(model, all_pages)
       if page_changed > 0 then
         changed_pages[#changed_pages + 1] = {
           pno = pno,
-          oldpage = page:clone(),
-          newpage = newpage,
+          page = newpage,
         }
       end
     end
@@ -269,31 +256,24 @@ local function apply_gradients(model, all_pages)
     return
   end
 
-  local old_sheets = sheets:clone()
-  local new_sheets = updated_sheets(sheets, definitions)
   local action = {
     label = all_pages and "Apply arrow stroke gradients to all pages" or
       "Apply arrow stroke gradients",
     pno = model.pno,
     pages = changed_pages,
-    old_sheets = old_sheets,
-    new_sheets = new_sheets,
+    sheets = updated_sheets(sheets, definitions),
     style_sheets_changed = true,
   }
 
-  function action:undo(document)
-    document:replaceSheets(self.old_sheets:clone())
-    for _, entry in ipairs(self.pages) do
-      document:set(entry.pno, entry.oldpage:clone())
-    end
-  end
-
+  -- Keep the displaced sheets and pages alive while Ipe refreshes its UI.
+  -- Swapping them back performs the inverse edit.
   function action:redo(document)
-    document:replaceSheets(self.new_sheets:clone())
+    self.sheets = document:replaceSheets(self.sheets)
     for _, entry in ipairs(self.pages) do
-      document:set(entry.pno, entry.newpage:clone())
+      entry.page = document:set(entry.pno, entry.page)
     end
   end
+  action.undo = action.redo
 
   model:register(action)
 end

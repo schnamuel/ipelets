@@ -8,17 +8,11 @@ function connect_marks(model)
         model.ui:explain("no selection")
         return
     end
-    local sec = nil
-    for _,i in ipairs(selection) do
-        if i ~= prim then
-            sec = i
-            break
-        end
-    end
-    if sec == nil then
+    if #selection ~= 2 then
         model.ui:explain("you need to select two marks")
         return
     end
+    local sec = selection[1] == prim and selection[2] or selection[1]
 
     if p[prim]:type() ~= "reference" or p[sec]:type() ~= "reference" then
         model.ui:explain("you need to select two marks")
@@ -29,9 +23,10 @@ function connect_marks(model)
     local pos2 = p[sec]:matrix() * p[sec]:position()
     local diff = pos1 - pos2
     local dist = diff:len() * 0.5
+    if dist == 0 then model.ui:explain("The marks coincide") return end
     local mid = pos1 - (diff * 0.5)
     local m = ipe.Matrix(dist, 0, 0, dist, mid.x, mid.y) 
-    local a = ipe.Arc(m, pos2.x, pos2.y)
+    local a = ipe.Arc(m, pos1, pos2)
     local curve = { type="curve", closed = false, {type="arc", pos1,pos2, arc=a} }
     local obj = ipe.Path(model.attributes, { curve } )
     model:creation("create arc", obj)
@@ -51,30 +46,20 @@ function flip_arc(model)
     end
 
     local shape = p[prim]:shape()
-    if (#shape ~= 1 or shape[1].type ~= "curve") then
-        model.ui:explain("selection is not an arc")
-        return 
+    local curve = shape[1]
+    if #shape ~= 1 or curve.type ~= "curve" or curve.closed or
+       #curve ~= 1 or curve[1].type ~= "arc" then
+        model.ui:explain("selection is not a single arc")
+        return
     end
-    local pobj = p[prim]
-
-    local t = { 
-        label = "flip arc",
-        pno = model.pno,
-       prim = prim,
-       pobj = pobj,
-       original = p:clone(),
-       undo = _G.revertOriginal
-     }
-    t.redo = function (t, doc)
-        local matrix = p[prim]:matrix()
-        local arc = shape[1][1].arc
-        local pos1,pos2 = arc:endpoints()
-        local arc = ipe.Arc(arc:matrix(),pos1.x,pos1.y)
-        local curve = { type="curve", closed = false, {type="arc", pos2,pos1, arc=arc} }
-        local obj = ipe.Path(model.attributes, { curve } )
-        p:replace(prim,obj)
-        p:transform(prim,matrix)
-    end
+    local arc = curve[1].arc
+    local a, b = arc:endpoints()
+    curve[1] = {type="arc", b, a, arc=ipe.Arc(arc:matrix(), b, a)}
+    local t = {label="flip arc", pno=model.pno, vno=model.vno, primary=prim,
+               original=p[prim]:clone(), final=p[prim]:clone()}
+    t.final:setShape(shape)
+    function t:undo(doc) doc[self.pno]:replace(self.primary, self.original) end
+    function t:redo(doc) doc[self.pno]:replace(self.primary, self.final) end
     model:register(t) 
 end
 

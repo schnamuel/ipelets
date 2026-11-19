@@ -67,13 +67,15 @@ function run(model)
     return
   end
 
-  dst:runLatex(nil)
+  local ok, message = dst:runLatex(model.file_name)
+  if not ok then model:warning("Export failed", message); return end
 
-  if not filename:match("%.pdf$") then
+  if not filename:lower():match("%.pdf$") then
     filename =  filename .. ".pdf"
   end
 
-  if not dst:save(filename, "pdf", {}, model:imageFolder()) then
+  if not dst:save(filename, "pdf", {}, model:imageFolder()) or
+     (model.persistFile and not model:persistFile(filename)) then
     model:warning("File not saved!", "Error saving the document")
     return
   end

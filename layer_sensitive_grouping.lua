@@ -1,103 +1,77 @@
 label = "layer sensitive grouping"
 
-revertOriginal = _G.revertOriginal
-
 about = [[
 This ipelet changes the group and ungroup operations of ipe to not change the layers of the objects
 ]]
 
 local default = false
 
-function group(model)
-	local p = model:page()
-	local selection = model:selection()
-	local elements = {}
-	for _,i in ipairs(selection) do
-	  elements[#elements + 1] = p[i]:clone()
-	  _G.editCustom(elements[#elements], "layer", p:layerOf(i))
-	end
-	local final = ipe.Group(elements)
-	local prim = p:primarySelection()
-	p:deselectAll()
-	local t = { label="group",
-		   pno = model.pno,
-		   vno = model.vno,
-		   original = p:clone(),
-		   selection = selection,
-		   layer = p:layerOf(prim),
-		   final = final,
-		   undo = revertOriginal,
-		   elements = elements,
-		 }
-	t.redo = function (t, doc)
-		  local p = doc[t.pno]
-		  for i = #t.selection,1,-1 do p:remove(t.selection[i]) end
-		  p:insert(nil, t.final, 1, t.layer)
-		end
+local function register_page(model, description, final)
+    local t = {label=description, pno=model.pno, vno=model.vno, page=final}
+    function t:redo(doc) self.page = doc:set(self.pno, self.page) end
+    t.undo = t.redo
     model:register(t)
-  end
+end
 
-  --changes the ungroup behaviour to not put everything on the active layer
+local function group_objects(model, link)
+    local selection = model:selection()
+    if #selection == 0 then model.ui:explain("no selection") return end
+    if not _G.editCustom then model:warning("Grouping requires the custom_parser ipelet") return end
+    local page = model:page():clone()
+    local layer = page:layerOf(page:primarySelection())
+    local elements = {}
+    for _, i in ipairs(selection) do
+        local obj = page[i]:clone()
+        _G.editCustom(obj, "layer", page:layerOf(i))
+        elements[#elements+1] = obj
+    end
+    local group = ipe.Group(elements)
+    if link then group:setText(link) end
+    for i = #selection, 1, -1 do page:remove(selection[i]) end
+    page:insert(nil, group, 1, layer)
+    register_page(model, link and "group and set link" or "group", page)
+end
 
-  function ungroup(model)
-	local p = model:page()
-	local prim = p:primarySelection()
-	if p[prim]:type() ~= "group" then
-	  model.ui:explain("primary selection is not a group")
-	  return
-	end
-	p:deselectAll()
-	
-	local t = { label="ungroup",
-			pno = model.pno,
-			vno = model.vno,
-			original = p[prim]:clone(),
-			primary = prim,
-			originalLayer = p:layerOf(prim),
-			elements = p[prim]:elements(),
-			matrix = p[prim]:matrix(),
-			layer = p:layerOf(prim),
-		  }
+function group(model)
+    group_objects(model)
+end
 
-	 t.undo = function (t, doc)
-	 	   local p = doc[t.pno]
-	 	   for i = 1,#t.elements do p:remove(#p) end
-	 	   p:insert(t.primary, t.original, nil, t.originalLayer)
-	 	 end
-	t.redo = function (t, doc)
-		   local p = doc[t.pno]
-		   layers = p:layers()   
-		   p:remove(t.primary)
-		   local counter = 0
-		   local edited_text = false
-		   for _,obj in ipairs(t.elements) do
-			if obj:type() == "text" then edited_text = true end
-			local custom = _G.getCustomField(obj, "layer")
-			_G.deleteCustomField(obj, "layer")
-			local found = false
-			for _, layername in ipairs(layers) do
-				if layername == custom then 
-					found = true 
-				end
-			end
-			 if (found) then
-			 p:insert(nil, obj, 2, custom)
-			 else 
-				p:insert(nil, obj, 2, t.layer)
-				counter = counter + 1
-			 end
-			 p:transform(#p, t.matrix)
-		   end
-		   p:ensurePrimarySelection()
-		   if ( counter > 0 ) then 
-        model:warning("Original layer of " .. counter .. " elements was deleted or renamed, they were put on the layer of the group instead")
-		   end
-		   if edited_text then model:autoRunLatex() end
-		 end
-     model:register(t)
-	
-  end
+function group_with_link(model, link)
+    if default then return false end
+    group_objects(model, link)
+    return true
+end
 
+function ungroup(model)
+    local p = model:page()
+    local prim = p:primarySelection()
+    if not prim or p[prim]:type() ~= "group" then
+        model.ui:explain("primary selection is not a group")
+        return
+    end
+    if not _G.getCustomField then model:warning("Ungrouping requires the custom_parser ipelet") return end
+    local page = p:clone()
+    local layer = page:layerOf(prim)
+    local matrix = page[prim]:matrix()
+    local elements = page[prim]:elements()
+    page:deselectAll()
+    page:remove(prim)
+    local layers = {}
+    for _, name in ipairs(page:layers()) do layers[name] = true end
+    local missing, edited_text = 0, false
+    for _, obj in ipairs(elements) do
+        local name = _G.getCustomField(obj, "layer")
+        _G.deleteCustomField(obj, "layer")
+        if name and not layers[name] then missing = missing + 1 end
+        if obj:type() == "text" then edited_text = true end
+        page:insert(nil, obj, 2, layers[name] and name or layer)
+        page:transform(#page, matrix)
+    end
+    page:ensurePrimarySelection()
+    register_page(model, "ungroup", page)
+    if missing > 0 then model.ui:explain(missing .. " elements used the group layer") end
+    if edited_text then model:autoRunLatex() end
+end
 
 function toggle(model)
 	default = not default
@@ -112,10 +86,8 @@ methods = {
 }
 ----------------------------------------------------------------------
 
-function _G.MODEL:backup_group() end
-_G.MODEL.backup_group = _G.MODEL.saction_group
-function _G.MODEL:backup_ungroup() end
-_G.MODEL.backup_ungroup = _G.MODEL.saction_ungroup
+_G.MODEL.backup_group = _G.MODEL.backup_group or _G.MODEL.saction_group
+_G.MODEL.backup_ungroup = _G.MODEL.backup_ungroup or _G.MODEL.saction_ungroup
 
 function _G.MODEL:saction_group()
 	if default then 

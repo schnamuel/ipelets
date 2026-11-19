@@ -19,18 +19,17 @@ end
 function run(model, num)    
     model.ui:explain(methods[num].label)
     local gridsizes = get_gridsizes(model)
-    local currentIndex = _G.findIndex(gridsizes,model.snap.gridsize)
+    if #gridsizes == 0 then return end
+    local current = model.snap.gridsize
     if methods[num].next then
-        if currentIndex < #gridsizes then
-            model.snap.gridsize = gridsizes[currentIndex + 1]
-        else
-            model.snap.gridsize = gridsizes[1]
+        model.snap.gridsize = gridsizes[1]
+        for _, size in ipairs(gridsizes) do
+            if size > current then model.snap.gridsize = size break end
         end
     else
-        if currentIndex > 1 then
-            model.snap.gridsize = gridsizes[currentIndex - 1]
-        else
-            model.snap.gridsize = gridsizes[#gridsizes]
+        model.snap.gridsize = gridsizes[#gridsizes]
+        for i = #gridsizes, 1, -1 do
+            if gridsizes[i] < current then model.snap.gridsize = gridsizes[i] break end
         end
     end
     model.ui:setGridAngleSize(model.snap.gridsize, model.snap.anglesize)

@@ -3,14 +3,13 @@ label = "Save without timestamp"
 
 about = [[ Saves the document without updating the timestamp to make merging easier. ]]
 
-local auto_export_directory = _G.export_directory
+auto_export_directory = auto_export_directory or _G.export_directory
 
 function run(model)
   local fname = model.file_name
 
   if not fname then
-    model:action_save_as()
-    return
+    return model:action_save_as()
   end
   
   local fm = _G.formatFromFileName(fname)
@@ -31,12 +30,12 @@ function run(model)
     return
   end
 
+  model:markAsUnmodified()
   if fm == "xml" and #prefs.auto_export > 0 and config.platform ~= "vscode" then
     model:auto_export(fname)
   end
 
-  model:markAsUnmodified()
-  if config.platfrom ~= "vscode" then
+  if config.platform ~= "vscode" then
     model.ui:explain("Saved document '" .. fname .. "'")
   end
   model.file_name = fname
@@ -58,39 +57,18 @@ end
 
 --------------
 
-shortcuts.ipelet_1_save_without_timestamps = shortcuts.save
+shortcuts.ipelet_1_save_without_timestamps = shortcuts.save or shortcuts.ipelet_1_save_without_timestamps
 shortcuts.save = nil
 
 
--- function _G.MODEL:auto_export(fname)
---   if auto_export_directory == nil then auto_export_directory = "./" end
---   if not self:runLatex() then
---     self.ui:explain("Latex error - could not auto-export!")
---   else
---     for _, format  in ipairs(prefs.auto_export) do
---       local ename = fname:sub(1,-4) .. format
---       ename = auto_export_directory .. string.match(ename, "([^/]+)$")
---       if format == "pdf" then
--- 	      if not self.doc:save(ename, "pdf") then
--- 	        self:warning("Auto-exporting failed",
--- 		       "I could not export in PDF format to file '" .. ename .. "'.")
--- 	      end
---       else
--- 	      self.ui:renderPage(self.doc, 1, 1,
--- 			  format, ename, prefs.auto_export_resolution / 72.0,true, false) -- transparent, nocrop
---       end
---     end
---   end
--- end
-
 function _G.MODEL:auto_export(fname)
-  if auto_export_directory == nil then auto_export_directory = "./" end
+  local directory = auto_export_directory or _G.export_directory or "."
   if not self:runLatex() then
     self.ui:explain("Latex error - could not auto-export!")
   else
     for _, format  in ipairs(prefs.auto_export) do
-      local ename = fname:sub(1,-4) .. format
-      ename = auto_export_directory .. string.match(ename, "([^/]+)$")
+      local ename = fname:gsub("%.[^./\\]+$", "." .. format)
+      ename = directory:gsub("[/\\]+$", "") .. "/" .. ename:match("([^/\\]+)$")
       if format == "pdf" then
 	if not self.doc:save(ename, "pdf", { export=false }, self:imageFolder()) then
 	  self:warning("Auto-exporting failed",

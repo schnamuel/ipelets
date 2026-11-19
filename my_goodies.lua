@@ -96,7 +96,7 @@ function preciseTransform(model, num)
     if not str or str:match("^%s*$") then return end
     if str:match("^[%+%-%d%.]+$") then
       local sx = tonumber(str)
-      if sx == 0 then
+      if not sx or sx == 0 then
 	model:warning("Illegal scale factor",
 		      "You cannot use a zero scale factor")
 	return
@@ -112,7 +112,7 @@ function preciseTransform(model, num)
 	return
       end
       local sx, sy = tonumber(ssx), tonumber(ssy)
-      if sx == 0 or sy == 0 then
+      if not sx or not sy or sx == 0 or sy == 0 then
 	model:warning("Illegal stretch factor",
 		      "You cannot use a zero stretch factor")
 	return
@@ -181,9 +181,9 @@ function ngon(model)
   if not prim then return end
 
   local str = model:getString("Enter number of corners")
-  if not str or str:match("^%s*$)") then return end
+  if not str or str:match("^%s*$") then return end
   local k = tonumber(str)
-  if not k then
+  if not k or k < 3 or k > 1000 or k % 1 ~= 0 then
     model:warning("Enter a number between 3 and 1000!")
     return
   end

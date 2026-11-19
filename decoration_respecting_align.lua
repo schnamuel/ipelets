@@ -11,17 +11,15 @@ V = ipe.Vector
 skip = 8.0
 
 ----------------------------------------------------------------------
-function bbox(obj, page)
-   local objno = #page + 1
-   page:insert(objno, obj, nil, page:layers()[1])
-   local bbox = page:bbox(objno)
-   page:remove(objno)
-   return bbox
+local function bbox(obj)
+   local box = ipe.Rect()
+   obj:addToBBox(box, ipe.Matrix(), true)
+   return box
 end
 
 function get_offset(model,obj)
   local offsets = {}
-  local box = bbox(obj, model:page())
+  local box = bbox(obj)
   offsets[1] = box:top() - 200
   offsets[2] = 100 - box:bottom()
   offsets[3] = 100 - box:left()
@@ -51,7 +49,8 @@ function adjusted_bbox(model, sel)
     return adj_box
   end
   local symbol = model.doc:sheets():find("symbol", deco)
-  local offsets = get_offset(model, symbol:clone())
+  if not symbol then return adj_box end
+  local offsets = get_offset(model, symbol)
   adj_box[1] = adj_box[1] + offsets[1]
   adj_box[2] = adj_box[2] - offsets[2]
   adj_box[3] = adj_box[3] - offsets[3]
@@ -95,6 +94,16 @@ end
 
 ----------------------------------------------------------------------
 
+local function register_moves(model, description, moves)
+  if not _G.next(moves) then return end
+  local t = {label=description, pno=model.pno, vno=model.vno,
+             original=model:page():clone(), undo=revertOriginal}
+  function t:redo(doc)
+    for i, move in pairs(moves) do doc[self.pno]:transform(i, move) end
+  end
+  model:register(t)
+end
+
 function simple_align(model, num)
   local p = model:page()
   if not p:hasSelection() then model.ui:explain("no selection") return end
@@ -125,55 +134,25 @@ function simple_align(model, num)
   end
 
   local prim = p:primarySelection()
-  local pbox = p:bbox(prim)
   local p_adjusted = adjusted_bbox(model,prim)
   local pref = get_baseline(p, prim)
 
-  local t = { label = "align " .. methods[num].label,
-	      pno = model.pno,
-	      vno = model.vno,
-	      selection = selection,
-	      original = p:clone(),
-	      undo = revertOriginal,
-	      p_adjusted = p_adjusted,
-	      pref = pref,
-	      fn = num,
-        deco = deco,
-        model = model,
-	    }
-
-  t.redo = function (t, doc)
-	     local p = doc[t.pno]
-	     for _,i in ipairs(t.selection) do
-	       local box = adjusted_bbox(model, i)
-         local ref = get_baseline(p,i)
-	       local vx, vy = 0, 0
-	       if (t.fn == 1) then        -- top
-		 vy = t.p_adjusted[1] - box[1]
-	       elseif (t.fn == 2) then    -- bottom
-		 vy = t.p_adjusted[2] - box[2]
-	       elseif (t.fn == 3) then    -- left
-		 vx = t.p_adjusted[3] - box[3]
-	       elseif (t.fn == 4) then    -- right
-		 vx = t.p_adjusted[4] - box[4]
-	       elseif (t.fn == 5) then    -- center
-		 vx = 0.5 * ((t.p_adjusted[3] + t.p_adjusted[4]) -
-			   (box[3] + box[4]))
-		 vy = 0.5 * ((t.p_adjusted[2] + t.p_adjusted[1]) -
-			   (box[2] + box[1]))
-	       elseif (t.fn == 6) then    -- h center
-		 vx = 0.5 * ((t.p_adjusted[3] + t.p_adjusted[4]) -
-			   (box[3] + box[4]))
-	       elseif (t.fn ==  7) then   -- v center
-		 vy = 0.5 * ((t.p_adjusted[2] + t.p_adjusted[1]) -
-			   (box[2] + box[1]))
-	       elseif (t.fn == 8) then    -- baseline
-		 vy = t.pref.y - ref.y
-	       end
-	       p:transform(i, ipe.Translation(V(vx, vy)))
-	     end
-	   end
-  model:register(t)
+  local moves = {}
+  for _, i in ipairs(selection) do
+    local box = adjusted_bbox(model, i)
+    local vx, vy = 0, 0
+    if num == 1 then vy = p_adjusted[1] - box[1]
+    elseif num == 2 then vy = p_adjusted[2] - box[2]
+    elseif num == 3 then vx = p_adjusted[3] - box[3]
+    elseif num == 4 then vx = p_adjusted[4] - box[4]
+    elseif num == 8 then vy = pref.y - get_baseline(p, i).y
+    else
+      if num == 5 or num == 6 then vx = (p_adjusted[3]+p_adjusted[4]-box[3]-box[4])/2 end
+      if num == 5 or num == 7 then vy = (p_adjusted[1]+p_adjusted[2]-box[1]-box[2])/2 end
+    end
+    if vx ~= 0 or vy ~= 0 then moves[i] = ipe.Translation(V(vx, vy)) end
+  end
+  register_moves(model, "align " .. methods[num].label, moves)
 end
 
 ----------------------------------------------------------------------
@@ -205,53 +184,21 @@ function page_align(model, num)
    pbox:add(pref)
    pbox:add(pref + layout.papersize)
 
-   local t = { label = "align " .. methods[num].label,
-	       pno = model.pno,
-	       vno = model.vno,
-	       selection = selection,
-	       original = p:clone(),
-	       undo = revertOriginal,
-	       pbox = pbox,
-	       pref = pref,
-	       fn = num,
-   }
-
-   t.redo = function (t, doc)
-      local p = doc[t.pno]
-      for _,i in ipairs(t.selection) do
-        local box = adjusted_bbox(model,i)
-        local ref = {x = box[3], y = box[2]}
-        local deco_adj = 0
-        if (p[i]:type() == "text") then
-            ref = p[i]:matrix() * p[i]:position()
-        end
-        local vx, vy = 0, 0
-        if (t.fn == 5) then        -- center
-            vx = 0.5 * ((t.pbox:left() + t.pbox:right()) -
-            (box[3] + box[4]))
-            vy = 0.5 * ((t.pbox:bottom() + t.pbox:top()) -
-            (box[1] + box[2]))
-        elseif (t.fn == 6) then    -- h center
-            vx = 0.5 * ((t.pbox:left() + t.pbox:right()) -
-            (box[3] + box[4]))
-        elseif (t.fn ==  7) then   -- v center
-            vy = 0.5 * ((t.pbox:bottom() + t.pbox:top()) -
-            (box[2] + box[1]))
-        elseif (t.fn == 1) then    --top
-          local frame = doc:sheets():find("layout").framesize
-          vy = frame.y -box[1]
-        elseif (t.fn == 2) then    --bottom
-          vy = -box[2]
-        elseif (t.fn == 3) then    --left
-            vx = -box[3]
-        elseif (t.fn == 4) then    --right
-          local frame = doc:sheets():find("layout").framesize
-          vx = frame.x -box[4]
-        end
-        p:transform(i, ipe.Translation(V(vx, vy)))
-            end
-    end
-   model:register(t)
+   local moves = {}
+   for _, i in ipairs(selection) do
+     local box = adjusted_bbox(model, i)
+     local vx, vy = 0, 0
+     if num == 1 then vy = layout.framesize.y - box[1]
+     elseif num == 2 then vy = -box[2]
+     elseif num == 3 then vx = -box[3]
+     elseif num == 4 then vx = layout.framesize.x - box[4]
+     else
+       if num == 5 or num == 6 then vx = (pbox:left()+pbox:right()-box[3]-box[4])/2 end
+       if num == 5 or num == 7 then vy = (pbox:bottom()+pbox:top()-box[1]-box[2])/2 end
+     end
+     if vx ~= 0 or vy ~= 0 then moves[i] = ipe.Translation(V(vx, vy)) end
+   end
+   register_moves(model, "align " .. methods[num].label, moves)
 end
 
 ----------------------------------------------------------------------
@@ -360,7 +307,7 @@ function ltr_left(model, selection)
   return dx
 end
 
-function ltr_right(p, selection)
+function ltr_right(model, selection)
   local dx = { 0 }
   local front = adjusted_bbox(model,selection[1])
   local rear = adjusted_bbox(model,selection[#selection])
@@ -388,40 +335,13 @@ function ltr(model, num)
     model.ui:explain("nothing to distribute")
     return
   end
-  local dx = { }
-  if methods[num].compute ~= ltr_grid then
-    dx = methods[num].compute(model, selection)
+  local dx = methods[num].compute(model, selection, model.doc)
+
+  local moves = {}
+  for i, objno in ipairs(selection) do
+    if dx[i] ~= 0 then moves[objno] = ipe.Translation(V(dx[i], 0)) end
   end
-
-  
-
-  local t = { label = methods[num].label,
-	      pno = model.pno,
-	      vno = model.vno,
-	      selection = selection,
-	      original = p:clone(),
-	      undo = revertOriginal,
-	      dx = dx,
-	    }
-
-  t.redo = function (t, doc)
-	     local p = doc[t.pno]
-       if methods[num].compute == ltr_grid then
-        local dx = methods[num].compute(model, selection, doc)
-        for i = 1,#t.selection do
-          local j = t.selection[i]
-          if dx[i] ~= 0 then p:transform(j, ipe.Translation(V(dx[i], 0.0))) end
-        end
-      else 
-        for i = 1,#t.selection do
-          local j = t.selection[i]
-          local dx = t.dx[i]
-          if dx ~= 0 then p:transform(j, ipe.Translation(V(dx, 0.0))) end
-        end
-      end
-	     
-	   end
-  model:register(t)
+  register_moves(model, methods[num].label, moves)
 end
 
 ----------------------------------------------------------------------
@@ -483,7 +403,7 @@ function ttb_grid(model, selection, doc)
 
   local ytarget = skip
   for k = 1,#selection do
-    i = #selection + 1 - k
+    local i = #selection + 1 - k
     local j = selection[i]
     local box = adjusted_bbox(model,j)
     dy[i] = ytarget - box[2]
@@ -551,38 +471,13 @@ function ttb(model, num)
     model.ui:explain("nothing to distribute")
     return
   end
-  local dy = { }
-  if methods[num].compute ~= ttb_grid then
-    dy = methods[num].compute(model, selection)
+  local dy = methods[num].compute(model, selection, model.doc)
+
+  local moves = {}
+  for i, objno in ipairs(selection) do
+    if dy[i] ~= 0 then moves[objno] = ipe.Translation(V(0, dy[i])) end
   end
-
-  local t = { label = methods[num].label,
-	      pno = model.pno,
-	      vno = model.vno,
-	      selection = selection,
-	      original = p:clone(),
-	      undo = revertOriginal,
-	      dy = dy,
-	    }
-
-  t.redo = function (t, doc)
-	     local p = doc[t.pno]
-
-      if methods[num].compute == ttb_grid then
-        local dy = methods[num].compute(model, selection, doc)
-        for i = 1,#t.selection do
-          local j = t.selection[i]
-          if dy[i] ~= 0 then p:transform(j, ipe.Translation(V(0.0, dy[i]))) end
-        end
-      else 
-        for i = 1,#t.selection do
-          local j = t.selection[i]
-          local dy = t.dy[i]
-          if dy ~= 0 then p:transform(j, ipe.Translation(V(0.0 , dy))) end
-        end
-      end
-    end
-  model:register(t)
+  register_moves(model, methods[num].label, moves)
 end
 
 ----------------------------------------------------------------------

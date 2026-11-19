@@ -1,34 +1,14 @@
 label = "Minipage" 
 
-style_ordering = {"normal","item","subitem","subsubitem"}
-
-fixed = false
-
-function get_next_style(style)
-    index = _G.findIndex(style_ordering,style)
-    if index == nil then
-        return nil
-    end
-    if index == #style_ordering then
-        return style_ordering[1]
-    else
-        return style_ordering[index + 1]
-    end
-end
+local style_ordering = {"normal","item","subitem","subsubitem"}
 
 function check_available_styles(model)
-    local sheets = model.doc:sheets()
-    local textstyles = sheets:allNames("textstyle")
-    local available_styles = {}
-    for _,style in ipairs(style_ordering) do
-        if _G.findIndex(textstyles,style) ~= nil then
-            table.insert(available_styles, style)
-        end
+    local available = {}
+    for _, name in ipairs(style_ordering) do
+        if model.doc:sheets():has("textstyle", name) then available[#available+1] = name end
     end
-    style_ordering = available_styles
-    fixed = true
+    model.ui:explain("Available styles: " .. table.concat(available, ", "))
 end
-
 
 local function style_names(model)
     local sheets = model.doc:sheets()
@@ -56,104 +36,34 @@ local function ask_for_style(model)
  end
 
 
-function set_minipage(model,num)
-	local p = model:page()
-	local selection = model:selection()
-    local bool = "false"
-    local neg = "true"
-    if num == 1 then
-        bool = "true"
-        neg = "false"
-    end
-    local label = "change minipages to labels"
-    if num == 1 then
-        label="change labels to minipages"
-    end
-
-    local t = { 
-            label = label,
-		   pno = model.pno,
-		   selection = selection,
-           bool = bool,
-           neg = neg,
-		 }
-
-    t.redo = function (t, doc)
-        local p = doc[t.pno]
-        for _,i in ipairs(selection) do
-            if p[i]:type() == "text" then
-                p[i]:set("minipage", bool)
-            end
+local function change_text_attribute(model, attr, value, description)
+    local final = model:page():clone()
+    local changed = false
+    for _, i in ipairs(model:selection()) do
+        local obj = final[i]
+        if obj:type() == "text" and obj:get(attr) ~= "undefined" and obj:get(attr) ~= value then
+            final:setAttribute(i, attr, value)
+            changed = true
         end
-        model:autoRunLatex()
     end
-    t.undo = function (t, doc)
-        local p = doc[t.pno]
-        for _,i in ipairs(selection) do
-            if p[i]:type() == "text" then
-                p[i]:set("minipage", neg)
-            end
-        end
-        model:autoRunLatex()
-    end
-    model:register(t) 
+    if not changed then return end
+    -- Changing text type also resets its style. Keep the whole edited page,
+    -- including the typeset text retained on each side of undo.
+    local t = {label=description, pno=model.pno, vno=model.vno, page=final}
+    function t:redo(doc) self.page = doc:set(self.pno, self.page) end
+    t.undo = t.redo
+    model:register(t)
+    model:autoRunLatex()
 end
 
--- function set_item(model)
---     check_available_styles(model)
--- 	local p = model:page()
--- 	local selection = model:selection()
---     local t = { 
---             label = "set to next style",
--- 		   pno = model.pno,
--- 		   selection = selection,
---            bool = bool,
---            neg = neg,
---            original = p:clone(),
---            undo = _G.revertOriginal
--- 		 }
-
---     t.redo = function (t, doc)
---         local p = doc[t.pno]
---         for _,i in ipairs(selection) do
---             if p[i]:type() == "text" then
---                 style = get_next_style(p[i]:get("textstyle"))
---                 if style == nil then
---                     model:warning("Style was not found.")
---                 else
---                     p[i]:set("textstyle", style)
---                 end
---             end
---         end
---     end
---     model:register(t) 
--- end
+local function set_minipage(model, num)
+    change_text_attribute(model, "minipage", num == 1, methods[num].label)
+end
 
 local function set_item(model)
-    local p = model:page()
-    local style_name = ask_for_style(model)
-    if (not style_name) then return end
-    local selection = model:selection()
-
-    local t = { 
-        label = "changed style",
-        pno = model.pno,
-       selection = selection,
-       style_name = style_name,
-       original = p:clone(),
-       undo = _G.revertOriginal
-     }
-    t.redo = function (t, doc)
-        local p = doc[t.pno]
-        for _,i in ipairs(selection) do
-            if p[i]:type() == "text" then
-                    p[i]:set("textstyle", style_name)
-            end
-        end
-        model:autoRunLatex()
-    end
-    model:register(t)
- end
+    local name = ask_for_style(model)
+    if name then change_text_attribute(model, "textstyle", name, "change text style") end
+end
 
 methods = {
     { label = "change labels to minipages", run = set_minipage},

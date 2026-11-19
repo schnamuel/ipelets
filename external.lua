@@ -1,7 +1,7 @@
 label = "External editor"
 
 function run(model)
-    local p = model:page()
+  local p = model:page()
   local prim = p:primarySelection()
 
   if prim == nil then model.ui:explain("no selection") return end
@@ -10,26 +10,42 @@ function run(model)
     model.ui:explain("selection is not text")
     return
   end
-    local text = p[prim]:text()
-  local d = ipeui.Dialog(model.ui:win(), "Edit text in external editor")
-    d:add("text", "text", { syntax="latex", focus=true, spell_check=true }, 1, 1)
-  _G.addEditorField(d, "text")
-  d:set("text", text)
-    _G.externalEditor(d, "text")
-  local text_new = d:get("text")
-
-  local t = { label="edit text in external editor",
-		primary = prim,
-    pno = model.pno,
-    original = p:clone(),
-    text_new = text_new,
-    undo = _G.revertOriginal,
-	      }
-    t.redo = function (t, doc)
-	       p[prim]:setText(text_new)
-         model:autoRunLatex()
-	     end
-    model:register(t)
+  if not prefs.external_editor then model:warning("No external editor configured") return end
+  local original = p[prim]:text()
+  local edited = original
+  if model.externalEditor then
+    -- Ipe's editor helper reads and writes one text field. There is no open
+    -- dialog to close when the command is launched directly from its shortcut.
+    local field = {
+      get = function() return edited end,
+      set = function(_, _, text) edited = text end,
+      accept = function() end,
+    }
+    model:externalEditor(field, "text")
+  else
+    -- Earlier Ipe versions require a mapped dialog for the editor callback.
+    local d = ipeui.Dialog(model.ui:win(), "Edit text in external editor")
+    d:add("text", "text", {syntax="latex"}, 1, 1)
+    d:set("text", original)
+    _G.addEditorField(d, "text")
+    d:addButton("ok", "&Apply", "accept")
+    d:addButton("cancel", "&Cancel", "reject")
+    if not d:execute() then return end
+    edited = d:get("text")
+  end
+  if edited == original then return end
+  local t = {label="edit text in external editor", primary=prim, pno=model.pno, vno=model.vno,
+             object=p[prim]:clone()}
+  t.object:setText(edited)
+  function t:redo(doc)
+    local page = doc[self.pno]
+    local old = page[self.primary]:clone()
+    page:replace(self.primary, self.object)
+    self.object = old
+  end
+  t.undo = t.redo
+  model:register(t)
+  model:autoRunLatex()
 end 
 
 -- function _G.MODEL:action_edit()

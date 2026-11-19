@@ -24,9 +24,18 @@ function run(model)
         end
     end
     
-    for _,seg in ipairs(segments) do
-        p:insert(nil, seg, 0, p:layerOf(prim))
+    if #segments == 0 then return end
+    local t = {label="connect selected objects", pno=model.pno, vno=model.vno,
+               layer=p:layerOf(prim)}
+    function t:redo(doc)
+        local page = doc[self.pno]
+        for _, seg in ipairs(segments) do page:insert(nil, seg, nil, self.layer) end
     end
+    function t:undo(doc)
+        local page = doc[self.pno]
+        for _ = 1, #segments do page:remove(#page) end
+    end
+    model:register(t)
 end
 
 

@@ -9,20 +9,38 @@ function pick_colors(model)
     end
     local obj = p[prim]
     local a = model.attributes
-    a.stroke = obj:get("stroke")
-    a.fill = obj:get("fill")
+    for _, attr in ipairs({"stroke", "fill"}) do
+        local color = obj:get(attr)
+        if color ~= "undefined" then a[attr] = color end
+    end
      model.ui:setAttributes(model.doc:sheets(), a)
 end
 
 function swap_colors(model)
     local p = model:page()
     local selection = model:selection()
-    for _,i in ipairs(selection) do
-        local fill = p[i]:get("fill")
-        local stroke = p[i]:get("stroke")
-        p[i]:set("fill", stroke)
-        p[i]:set("stroke", fill)
+    local changes = {}
+    for _, i in ipairs(selection) do
+        local fill, stroke = p[i]:get("fill"), p[i]:get("stroke")
+        if fill ~= "undefined" and stroke ~= "undefined" then
+            changes[#changes+1] = {i=i, fill=fill, stroke=stroke}
+        end
     end
+    if #changes == 0 then return end
+    local t = {label="swap colors", pno=model.pno, vno=model.vno}
+    function t:redo(doc)
+        for _, c in ipairs(changes) do
+            doc[self.pno]:setAttribute(c.i, "fill", c.stroke)
+            doc[self.pno]:setAttribute(c.i, "stroke", c.fill)
+        end
+    end
+    function t:undo(doc)
+        for _, c in ipairs(changes) do
+            doc[self.pno]:setAttribute(c.i, "fill", c.fill)
+            doc[self.pno]:setAttribute(c.i, "stroke", c.stroke)
+        end
+    end
+    model:register(t)
  end
 
  methods = {

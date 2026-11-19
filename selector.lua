@@ -112,8 +112,12 @@ function run(model, num)
         end
     end
     methods[num].sort(p,objects)
+    if #objects == 0 then return end
+    local index = 0
+    for i, objno in ipairs(objects) do
+        if objno == prim then index = i break end
+    end
     p:deselectAll()
-    local index = _G.findIndex(objects,prim)
     if index == #objects then
         index = 1
     else

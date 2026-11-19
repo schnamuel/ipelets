@@ -1,15 +1,12 @@
 function _G.MODEL:pick_properties_reference(obj)
 	local a = self.attributes
-	a.stroke = obj:get("stroke")
+	local stroke = obj:get("stroke")
+	if stroke ~= "undefined" then a.stroke = stroke end
 	local fill = obj:get("fill")
 	if fill ~= "undefined" then
-		if _G.type(fill) == "table" then
-			local is_white = true
-			for _,rgb in ipairs(fill) do
-				if rgb ~= 255 then is_white = false end
-			end
-			if is_white then fill = "white" end
-		end
+        if _G.type(fill) == "table" and fill.r == 1 and fill.g == 1 and fill.b == 1 then
+            fill = "white"
+        end
 		a.fill = fill
 	end
 	local pen = obj:get("pen")

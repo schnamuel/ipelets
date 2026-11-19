@@ -2,32 +2,11 @@ label = "Generate grid subgraphs"
 
 
 local function key(x, y)
-    return x .. ";" .. y
+    return string.format("%.12g;%.12g", x, y)
 end
 
-local function getCoordinates(key)
-    return key:match("([^;]+);([^;]+)")
-end
-
-
-local function get_candidates_strong_product(key,offset)
-    local candidates = {}
-    local x, y = getCoordinates(key)
-    candidates[1] = x + offset .. ";" .. y
-    candidates[2] = x + offset .. ";" .. y + offset
-    candidates[3] = x .. ";" .. y + offset
-    candidates[4] = x - offset .. ";" .. y + offset
-    return candidates
-end
-
-local function get_candidates_cartesian_product(key,offset)
-    local candidates = {}
-    local x, y = getCoordinates(key)
-    candidates[1] = x + offset .. ";" .. y
-    candidates[2] = x .. ";" .. y + offset
-    return candidates
-end
-
+local cartesian = {{1, 0}, {0, 1}}
+local strong = {{1, 0}, {0, 1}, {1, 1}, {-1, 1}}
 
 --computes the color the edge is assigned as the average of the marks it connects
 local function getColor(sheets, color1, color2)
@@ -38,7 +17,9 @@ end
 
 function run(model, num)
     local p = model:page()
+    if not p:primarySelection() then model.ui:explain("no selection") return end
     local s = model:getString("Enter the distance between two horizontally or vertically adjacent vertices", "Create grid", model.snap.gridsize)
+    if not s then return end
     local offset = tonumber(s)
     if not offset then 
         model:warning("Please enter a valid number.")
@@ -58,57 +39,44 @@ function run(model, num)
             local position = p[i]:matrix() * p[i]:position()
             
             -- if the marks have a fill color, e.g., they are fdisk, use this color. Otherwise use the stroke color
-            if p[i]:get("fill") ~= "undefined" then
-                marks[key(position.x,position.y)] = p[i]:get("fill")
-            else
-                marks[key(position.x,position.y)] = p[i]:get("stroke")
+            local color = p[i]:get("fill")
+            if color == "undefined" then color = p[i]:get("stroke") end
+            if color ~= "undefined" then
+                marks[key(position.x,position.y)] = {pos=position, color=color}
             end
         end
     end
 
     local edges = {}
-    
-    for key, color in pairs(marks) do
-
-        --find coordinates of potential neighbors
-
-        local candidates = methods[num].get_candidates(key,offset)
-
-        for _, candidate in ipairs(candidates) do
-
-            --check whether these neighbors exist
-            if marks[candidate] ~= nil then
-                local pos1 = ipe.Vector(getCoordinates(key))
-                local pos2 = ipe.Vector(getCoordinates(candidate))
-                local curve = { type="curve", closed = false, {type="segment", pos2,pos1} }
-                local a = model.attributes
-                a.stroke = getColor(sheets,color, marks[candidate])
-                edges[#edges+1] = ipe.Path(model.attributes, { curve } )
+    for _, mark in pairs(marks) do
+        for _, step in ipairs(methods[num].neighbors) do
+            local pos = mark.pos
+            local other = marks[key(pos.x + step[1]*offset, pos.y + step[2]*offset)]
+            if other then
+                local curve = {type="curve", closed=false, {type="segment", other.pos, pos}}
+                local edge = ipe.Path(model.attributes, {curve})
+                edge:set("stroke", getColor(sheets, mark.color, other.color))
+                edges[#edges+1] = edge
             end
-        end 
+        end
     end
-
-    local t = { 
-        label = methods[num].label,
-	    pno = model.pno,
-	    original = model:page():clone(),
-	    undo = _G.revertOriginal,
-        edges = edges,
-        layer = p:layerOf(p:primarySelection())
-    }
-    t.redo = function(t, doc)
-    local p = doc[t.pno]
-    for _,edge in ipairs(edges) do
-        p:insert(nil, edge, 0, t.layer)
+    if #edges == 0 then return end
+    local t = {label=methods[num].label, pno=model.pno, vno=model.vno,
+               layer=p:layerOf(p:primarySelection())}
+    function t:redo(doc)
+        local page = doc[self.pno]
+        for _, edge in ipairs(edges) do page:insert(nil, edge, nil, self.layer) end
     end
-    
-end
+    function t:undo(doc)
+        local page = doc[self.pno]
+        for _ = 1, #edges do page:remove(#page) end
+    end
     model:register(t)
 end
 
 methods = {
-    { label = "generate induced strong grid subgraph", get_candidates=get_candidates_strong_product},
-    { label = "generate induced grid subgraph", get_candidates=get_candidates_cartesian_product},
+    { label = "generate induced strong grid subgraph", neighbors=strong},
+    { label = "generate induced grid subgraph", neighbors=cartesian},
   }
 
 --------------------------

@@ -18,4 +18,5 @@
 * **put marks in front**: Puts all marks on the current page in the front.
 * **qr code**: Generates a qr code for a given link with the qrcode latex package. 
 * **save without timestamp**: Changed the default Ipe behaviour to not save timestamps to make merging easier.
+* **select_just_one** picks the frontmost eligible object (the highest page object number). Press **Shift+S** to toggle the mode. The status bar shows **[select just one]** beside the snap settings while the mode is active. Drag left to right for full containment or right to left for intersection. Hold Shift to toggle that object in the current selection.
 * **selector**: Allows to cycle through objects from top to bot or left to right using shortcuts.

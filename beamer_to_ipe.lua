@@ -82,33 +82,18 @@ local function split_latex_all(input)
 -- blocks and types are assumed global (as in split_latex_all)
 local function split_list(env_text, list_type)
     
-    -- Remove outer \begin{itemize|enumerate}...\end{itemize|enumerate}
-    local content = nil
-    if list_type == 1 then
-        content =env_text:sub(16,#env_text-13)
-    else 
-        content =env_text:sub(18,#env_text-15)
+    local env = styles[list_type+1]
+    local content = env_text:gsub("^" .. patterns[env], ""):gsub(end_patterns[env] .. "$", "")
+    local counter = 0
+    local function add_item(block)
+        if block:match("^%s*$") then return end
+        if list_type == 2 then
+            block = "\\addtocounter{enumi}{" .. counter .. "}\n" .. block
+            counter = counter + 1
+        end
+        table.insert(blocks, block)
+        table.insert(types, list_type)
     end
-    -- local content = string.gsub(env_text, "\\begin{" .. styles[list_type] .. "}", "", 1)
-    
-    -- local last_start, last_end = content:match("\\end{" .. styles[list_type] .. "}")
-    -- local pos = nil
-    -- -- Iterate through all matches to get the last one
-    -- local s = 1
-    -- while true do
-    --     local start_idx, end_idx = content:find("\\end{" .. styles[list_type] .. "}", s, true)
-    --     if not start_idx then break end
-    --     pos = {start_idx, end_idx}
-    --     s = end_idx + 1
-    -- end
-
-    -- if pos then
-    --     -- Rebuild the string without the last occurrence
-    --     content = content:sub(1, pos[1]-1) .. content:sub(pos[2]+1)
-    -- end
-
-
-
 
     local pos = 1
     local len = #content
@@ -126,31 +111,14 @@ local function split_list(env_text, list_type)
         elseif cmd == "end" then
             depth = depth - 1
         elseif cmd == "item" and depth == 0 then
-            -- found a top-level \item
-            -- if item_start then
-                -- the previous item ends at s-1
-                local block = content:sub(item_start, s-1)
-                if list_type == 2 then
-                    block = "\\addtocounter{enumi}{" .. (#blocks - (#blocks - 1)) .. "}\n" .. block
-                end
-                table.insert(blocks, block)
-                table.insert(types, list_type)
-            -- end
+            add_item(content:sub(item_start, s-1))
             item_start = s
         end
 
         pos = s + 1
     end
 
-    -- last item
-    -- if item_start then
-        local block = content:sub(item_start)
-        if list_type == 2 then
-            block = "\\addtocounter{enumi}{" .. (#blocks - (#blocks - 1)) .. "}\n" .. block
-        end
-        table.insert(blocks, block)
-        table.insert(types, list_type)
-    -- end
+    add_item(content:sub(item_start))
 end
 
     ----------------------------------------
@@ -189,7 +157,7 @@ end
         local env_block, next_pos =
             extract_environment(next_env.pos, next_env.env)
 
-        if not env_block then break end
+        if not env_block then return nil end
 
         if next_env.env == "itemize" then
             split_list(env_block, 1)
@@ -217,7 +185,7 @@ local function split_columns_env_with_width(columns_env_string)
         :gsub("^%s*\\begin%s*{%s*columns%s*}", "")
         :gsub("\\end%s*{%s*columns%s*}%s*$", "")
 
-    local pattern_begin = "\\begin%s*{%s*column%s*}%b{}"
+    local pattern_begin = "\\begin%s*{%s*column%s*}%s*%b{}"
     local pattern_end   = "\\end%s*{%s*column%s*}"
 
     local pos = 1
@@ -225,14 +193,18 @@ local function split_columns_env_with_width(columns_env_string)
 
     while pos <= len do
         local start_pos, begin_end = content:find(pattern_begin, pos)
-        if not start_pos then break end
+        if not start_pos then
+            if content:sub(pos):match("%S") then return nil end
+            break
+        end
+        if content:sub(pos, start_pos-1):match("%S") then return nil end
 
         -- Default width
         local numeric_width = 0.5
 
         -- Extract width argument
         local begin_block = content:sub(start_pos, begin_end)
-        local width_arg = begin_block:match("%b{}")
+        local width_arg = begin_block:match("(%b{})$")
 
         if width_arg then
             width_arg = width_arg:sub(2, -2)                 -- remove { }
@@ -273,7 +245,7 @@ local function split_columns_env_with_width(columns_env_string)
                 end
                 p = next_end + 1
             else
-                break
+                return nil
             end
         end
     end
@@ -357,96 +329,70 @@ function run(model)
     local top = p:bbox(prim):top()
     local left = p:bbox(prim):left()
     local strings, types = split_latex_all(text)
-    p:deselectAll()
+    if not strings then model:warning("Unclosed Beamer environment") return end
+    local layer = p:layerOf(prim)
+    local rows = {}
+    local function text_object(part, style, pos, w)
+        local text, link = extract_link(part)
+        local obj = ipe.Text({textstyle=style, stroke="black", textsize="normal"}, text, pos, w)
+        if link then
+            obj = ipe.Group({obj})
+            obj:setText(link)
+        end
+        return obj
+    end
     for i, part in ipairs(strings) do
-
-        --check if part is empty
         if has_real_content(part) then
             part = clean_string(part)
-            --group multiple columns together for proper vertical spacing later
-
+            local row = {}
             if types[i] == 3 then
                 local columns, widths = split_columns_env_with_width(part)
-                local xoffset = 0
-                local elements = {}
-                for j,column in ipairs(columns) do
-                    local link = nil
-                    column, link = extract_link(column)
-                    elements[#elements+1] = ipe.Text({textstyle=styles[types[i]+1], stroke="black",textsize = "normal"}, column, ipe.Vector(left+xoffset,top-i), width*widths[j])
-                    xoffset = xoffset +width*widths[j]+skip
-                    if link ~= nil then
-                        elements[#elements]:setCustom(link)
-                    end
+                if not columns or #columns == 0 then model:warning("Invalid Beamer columns") return end
+                local x = left
+                for j, column in ipairs(columns) do
+                    local w = width * widths[j]
+                    row[#row+1] = text_object(column, "normal", V(x,top-i), w)
+                    x = x + w + skip
                 end
-                local group = ipe.Group(elements)
-                p:insert(nil, group, 2, p:layerOf(prim))
             else
-                local link = nil
-                part, link = extract_link(part)
-                local obj = ipe.Text({textstyle=styles[types[i]+1], stroke="black",textsize = "normal"}, part, ipe.Vector(left,top-i), width)
-                if link ~= nil then
-                    obj:setCustom(link)
-                end
-                p:insert(nil, obj , 2, p:layerOf(prim))
+                row[1] = text_object(part, styles[types[i]+1], V(left,top-i), width)
             end
+            rows[#rows+1] = row
         end
     end
-    p:remove(prim)
+    if #rows == 0 then return end
+
+    -- Measure the new text before replacing the source. A LaTeX error leaves
+    -- the drawing and its undo history intact.
+    local measure = ipe.Document()
+    measure:setProperties(model.doc:properties())
+    measure:replaceSheets(model.doc:sheets():clone())
+    local page = measure[1]
+    local indices = {}
+    for i, row in ipairs(rows) do
+        page:insert(nil, ipe.Group(row), nil, page:active(1))
+        indices[i] = i
+    end
+    if model.auto_latex then
+        local ok, err = measure:runLatex(model.file_name)
+        if not ok then model:warning("Cannot typeset the split text", err) return end
+    end
+    local dy = ttb_skip(page, indices)
+    local final = p:clone()
+    final:deselectAll()
+    final:remove(prim)
+    for i, row in ipairs(rows) do
+        for _, element in ipairs(row) do
+            final:insert(nil, element, 2, layer)
+            final:transform(#final, ipe.Translation(V(0, dy[i])))
+        end
+    end
+    final:ensurePrimarySelection()
+    local t = {label="split Beamer text", pno=model.pno, vno=model.vno, page=final}
+    function t:redo(doc) self.page = doc:set(self.pno, self.page) end
+    t.undo = t.redo
+    model:register(t)
     model:autoRunLatex()
-    model:autoRunLatex()
-
-    local selection = model:selection()
-
-    --distribute the created boxed from top to bottom
-
-    local dy = ttb_skip(p,selection)
-
-    for i = 1,#selection do
-        local j = selection[i]
-        local dy = dy[i]
-        if dy ~= 0 then p:transform(j, ipe.Translation(V(0.0, dy))) end
-    end
-
-    --ungroup the columns
-    local groups = {}
-    for i = 1,#selection do
-        if p[selection[i]]:type() == "group" then
-            groups[#groups + 1] = {selection[i],p[selection[i]]}
-        end
-    end
-
-    table.sort(groups, function(a,b) 
-        i,_ = a
-        j,_ = b
-        return i > j end)
-
-    for _,group in ipairs(groups) do
-        local index = group[1]
-        local obj = group[2]
-        local elements = obj:elements()
-        local matrix = obj:matrix()
-        p:remove(index)
-        for _,obj in ipairs(elements) do
-            p:insert(nil, obj, 2, p:layerOf(prim))
-            p:transform(#p, matrix)
-        end
-    end
-
-    --set links
-
-    selection = model:selection()
-
-    for i = 1,#selection do
-        if p[selection[i]]:getCustom() ~= "undefined" then
-            local obj = p[selection[i]]
-            local link = obj:getCustom()
-            print(link)
-            local group = ipe.Group({obj})
-            group:setText(link)
-            p:replace(selection[i],group)
-        end
-    end 
-            
 end
 
 -- methods = {

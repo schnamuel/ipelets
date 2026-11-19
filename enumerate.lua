@@ -14,36 +14,38 @@ local function remove_counter(s)
 end
 
 function run(model)
-    -- local doc = model.doc
     local p = model:page()
-    -- for i = 1, #doc do
-    --     local p = doc[i]
-        for _,enum_name in ipairs(enum_types) do
-            local objects= {}
-            for index, obj, sel, layer in p:objects() do
-                if obj:get("textstyle") == enum_name then objects[#objects + 1] = index end
-            end
-            table.sort(objects, function (a,b)
-                local abox = p:bbox(a)
-                local bbox = p:bbox(b)
-                if abox:top() ~= bbox:top() then
-                    return abox:top() > bbox:top()
-                end
-
-                if abox:left() ~= bbox:left() then
-                    return abox:left() < bbox:left()
-                end
-                
-                return a < b
-			end)
-            for j,index in ipairs(objects) do
-                local obj = p[index]
-                local text = obj:text()
-                text = remove_counter(text)
-                obj:setText("\\addtocounter{enumi}{" .. j - 1 .. "}\\item " .. text)
+    local final = p:clone()
+    local changed = false
+    for _, name in ipairs(enum_types) do
+        local objects = {}
+        for i, obj in p:objects() do
+            if obj:type() == "text" and obj:get("textstyle") == name then
+                objects[#objects+1] = i
             end
         end
-    -- end
+        table.sort(objects, function(a, b)
+            local x, y = p:bbox(a), p:bbox(b)
+            if x:top() ~= y:top() then return x:top() > y:top() end
+            if x:left() ~= y:left() then return x:left() < y:left() end
+            return a < b
+        end)
+        for j, i in ipairs(objects) do
+            local before = p[i]:text()
+            local after = "\\addtocounter{enumi}{" .. (j-1) .. "}\\item " .. remove_counter(before)
+            if before ~= after then
+                final[i]:setText(after)
+                final:invalidateBBox(i)
+                changed = true
+            end
+        end
+    end
+    if not changed then return end
+    local t = {label=label, pno=model.pno, vno=model.vno, page=final}
+    function t:redo(doc) self.page = doc:set(self.pno, self.page) end
+    t.undo = t.redo
+    model:register(t)
+    model:autoRunLatex()
 end
 
 
