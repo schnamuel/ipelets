@@ -6,30 +6,37 @@ This ipelet changes the group and ungroup operations of ipe to not change the la
 
 local default = false
 
-local function register_page(model, description, final)
-    local t = {label=description, pno=model.pno, vno=model.vno, page=final}
-    function t:redo(doc) self.page = doc:set(self.pno, self.page) end
-    t.undo = t.redo
-    model:register(t)
-end
-
 local function group_objects(model, link)
     local selection = model:selection()
     if #selection == 0 then model.ui:explain("no selection") return end
     if not _G.editCustom then model:warning("Grouping requires the custom_parser ipelet") return end
-    local page = model:page():clone()
+    local page = model:page()
     local layer = page:layerOf(page:primarySelection())
-    local elements = {}
+    local originals, elements = {}, {}
     for _, i in ipairs(selection) do
-        local obj = page[i]:clone()
-        _G.editCustom(obj, "layer", page:layerOf(i))
+        local original = page[i]:clone()
+        local original_layer = page:layerOf(i)
+        originals[#originals+1] = {index=i, object=original, layer=original_layer}
+        local obj = original:clone()
+        _G.editCustom(obj, "layer", original_layer)
         elements[#elements+1] = obj
     end
     local group = ipe.Group(elements)
     if link then group:setText(link) end
-    for i = #selection, 1, -1 do page:remove(selection[i]) end
-    page:insert(nil, group, 1, layer)
-    register_page(model, link and "group and set link" or "group", page)
+    local t = {label=link and "group and set link" or "group", pno=model.pno, vno=model.vno}
+    function t:redo(doc)
+        local p = doc[self.pno]
+        for i = #selection, 1, -1 do p:remove(selection[i]) end
+        p:insert(nil, group, 1, layer)
+    end
+    function t:undo(doc)
+        local p = doc[self.pno]
+        p:remove(#p)
+        for _, original in ipairs(originals) do
+            p:insert(original.index, original.object, nil, original.layer)
+        end
+    end
+    model:register(t)
 end
 
 function group(model)
@@ -50,25 +57,42 @@ function ungroup(model)
         return
     end
     if not _G.getCustomField then model:warning("Ungrouping requires the custom_parser ipelet") return end
-    local page = p:clone()
-    local layer = page:layerOf(prim)
-    local matrix = page[prim]:matrix()
-    local elements = page[prim]:elements()
-    page:deselectAll()
-    page:remove(prim)
+    local group = p[prim]:clone()
+    local layer = p:layerOf(prim)
+    local matrix = group:matrix()
+    local elements = group:elements()
     local layers = {}
-    for _, name in ipairs(page:layers()) do layers[name] = true end
+    for _, name in ipairs(p:layers()) do layers[name] = true end
+    local element_layers = {}
     local missing, edited_text = 0, false
-    for _, obj in ipairs(elements) do
+    for i, obj in ipairs(elements) do
         local name = _G.getCustomField(obj, "layer")
         _G.deleteCustomField(obj, "layer")
         if name and not layers[name] then missing = missing + 1 end
         if obj:type() == "text" then edited_text = true end
-        page:insert(nil, obj, 2, layers[name] and name or layer)
-        page:transform(#page, matrix)
+        element_layers[i] = layers[name] and name or layer
+        obj:setMatrix(matrix * obj:matrix())
     end
-    page:ensurePrimarySelection()
-    register_page(model, "ungroup", page)
+    local t = {label="ungroup", pno=model.pno, vno=model.vno}
+    function t:redo(doc)
+        local page = doc[self.pno]
+        page:deselectAll()
+        page:remove(prim)
+        for i, obj in ipairs(elements) do
+            page:insert(nil, obj, 2, element_layers[i])
+        end
+        page:ensurePrimarySelection()
+    end
+    function t:undo(doc)
+        local page = doc[self.pno]
+        for i = #elements, 1, -1 do
+            -- Preserve text rendered by LaTeX after ungrouping.
+            elements[i] = page[#page]:clone()
+            page:remove(#page)
+        end
+        page:insert(prim, group, nil, layer)
+    end
+    model:register(t)
     if missing > 0 then model.ui:explain(missing .. " elements used the group layer") end
     if edited_text then model:autoRunLatex() end
 end

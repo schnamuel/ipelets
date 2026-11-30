@@ -510,7 +510,7 @@ methods = {
 ----------------------------------------------------------------------
 
 --remapping shortcuts to decoration_respecting_align instead
-shortcuts.ipelet_1_align = "8" --align top
+shortcuts.ipelet_1_align = nil --align top
 shortcuts.ipelet_2_align = "Alt+Shift+B" --align bottom
 shortcuts.ipelet_3_align = nil --align left
 shortcuts.ipelet_4_align = "Alt+Shift+R" --align right
@@ -528,7 +528,7 @@ shortcuts.ipelet_4_decoration_respecting_align = "Shift+R" --align right
 shortcuts.ipelet_5_decoration_respecting_align = "Shift+C" --align center
 shortcuts.ipelet_6_decoration_respecting_align = "Shift+H" --align horizontally
 shortcuts.ipelet_7_decoration_respecting_align = "Shift+V" --align vertically
-shortcuts.ipelet_8_decoration_respecting_align = "2" --align baseline
+shortcuts.ipelet_8_decoration_respecting_align = nil --align baseline
 shortcuts.ipelet_10_decoration_respecting_align = "Alt+Shift+H" --distribute horizontally
 shortcuts.ipelet_14_decoration_respecting_align = "Alt+Shift+T" --distribute with skip
 shortcuts.ipelet_15_decoration_respecting_align = "Alt+Shift+V" --distribute vertically

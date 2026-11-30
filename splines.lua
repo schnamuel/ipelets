@@ -435,7 +435,8 @@ local function highlight_options(model, sheets)
             if names[i] == current then selected = i end
         end
         local field = key .. "_value"
-        local preset_text = format(sheets:find(kind, current))
+        -- Older Ipe versions treat numeric arguments to find as symbolic names.
+        local preset_text = format(_G.type(current) == "number" and current or sheets:find(kind, current))
         names.action = function(dialog)
             local i = dialog:get(key)
             if i > 1 then
@@ -555,9 +556,12 @@ local function run_offset(model, num)
         local mapped = page:viewMap(model.vno)
         local function pen_width(pen)
             for _, entry in ipairs(mapped) do
-                if entry.kind == "pen" and entry.map == pen then return sheets:find("pen", entry.to) end
+                if entry.kind == "pen" and entry.map == pen then
+                    pen = entry.to
+                    break
+                end
             end
-            return sheets:find("pen", pen)
+            return _G.type(pen) == "number" and pen or sheets:find("pen", pen)
         end
         local source_width = obj:get("pathmode") == "filled" and 0 or pen_width(obj:get("pen"))
         local highlight_width = pen_width(attributes.pen)

@@ -74,26 +74,18 @@ function run(model)
     filename =  filename .. ".pdf"
   end
 
-  if not dst:save(filename, "pdf", {}, model:imageFolder()) or
+  -- The image-folder parameter was added after the published 7.3.1 beta.
+  local saved
+  if model.imageFolder then
+    saved = dst:save(filename, "pdf", {}, model:imageFolder())
+  else
+    saved = dst:save(filename, "pdf", {})
+  end
+  if not saved or
      (model.persistFile and not model:persistFile(filename)) then
     model:warning("File not saved!", "Error saving the document")
     return
   end
-
-  -- -- Write the new document directly as PDF.
-  -- local ok, err = dst:save(
-  --   filename,
-  --   "pdf",
-  --   { export = true }
-  -- )
-
-  -- if not ok then
-  --   model:warning(
-  --     "Could not save PDF",
-  --     tostring(err)
-  --   )
-  --   return
-  -- end
 
   model.ui:explain("Exported marked views to " .. filename)
 end
