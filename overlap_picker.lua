@@ -12,6 +12,7 @@ local card_corner_radius = 5
 local minimum_preview_size = 20 -- screen pixels
 local minimum_preview_stroke = 2
 local preview_text_size = 20 -- screen pixels
+local decoration_samples = 2
 local hold_delay = 120 -- milliseconds
 local pick_message = "Click or Enter to select, Space / Shift+Space to cycle, Esc to cancel"
 local hold_message = "Hover or Space to choose, Shift+Space to go back, release to select"
@@ -231,20 +232,22 @@ end
 
 -- Measure the symbol's artwork separately from the snap points used for selection.
 local function painted_bounds(object, parent, style, symbol_pen)
-  local result = ipe.Rect()
+  local result, decorated = ipe.Rect(), false
   local kind = object:type()
   if kind == "reference" then
     local symbol, transform, flags, displayed = reference_body(object, parent, style)
     if symbol then
       local pen = flags:find("p", 1, true) and pen_width(style, object:get("pen"), symbol_pen) or symbol_pen
       style.active_symbols[displayed] = true
-      result = painted_bounds(symbol, transform, style, pen)
+      result, decorated = painted_bounds(symbol, transform, style, pen)
       style.active_symbols[displayed] = nil
     end
   elseif kind == "group" then
     local transform = restrict_matrix(parent * object:matrix(), object:get("transformations"))
     for _, child in ipairs(object:elements()) do
-      result:add(painted_bounds(child, transform, style, symbol_pen))
+      local extent, child_decorated = painted_bounds(child, transform, style, symbol_pen)
+      result:add(extent)
+      decorated = decorated or child_decorated
     end
     local clip = object:clip()
     if clip then
@@ -263,10 +266,12 @@ local function painted_bounds(object, parent, style, symbol_pen)
           local frame = painted_bounds(symbol, identity, style, symbol_pen)
           style.active_symbols[decoration] = nil
           if not frame:isEmpty() then
-            local center = 0.5 * (base:bottomLeft() + base:topRight())
+            -- Ipe's decoration painter keeps the parent matrix's translation.
+            local center = 0.5 * (base:bottomLeft() + base:topRight()) + parent*V(0, 0)
             local l, r = adapted_extent(frame:left(), frame:right(), 200, (base:width() - 200)/2)
             local b, t = adapted_extent(frame:bottom(), frame:top(), 150, (base:height() - 100)/2)
             result:add(box(center + V(l - 200, b - 150), center + V(r - 200, t - 150)))
+            decorated = true
           end
         end
       end
@@ -303,7 +308,7 @@ local function painted_bounds(object, parent, style, symbol_pen)
       result = box(result:bottomLeft() - pad, result:topRight() + pad)
     end
   end
-  return result
+  return result, decorated
 end
 
 local function circle_extent(extent, fallback)
@@ -431,7 +436,37 @@ local function card_artwork(object, parent, relative, style, metrics, attributes
   return copy
 end
 
-local function scaled_artwork(object, candidate, style, center, available, pixel)
+local function rasterize_artwork(ui, doc, view_map, object, region, zoom)
+  local shape = rectangle(region:bottomLeft(), region:topRight())
+  local clipped = ipe.Group({ object })
+  clipped:setClip(shape)
+  local page = ipe.Page()
+  page:setViewMap(1, view_map)
+  page:insert(nil, clipped, nil, page:active(1))
+  -- The hidden BBOX layer keeps the raster centered on the requested region.
+  page:addLayer("BBOX")
+  page:setVisible(1, "BBOX", false)
+  page:insert(nil, ipe.Path({ pathmode="filled", pen=0 }, shape), nil, "BBOX")
+
+  local pno = #doc + 1
+  local filename = _G.os.tmpname()
+  -- Render with the original document's LaTeX resources. The renderer omits text guides.
+  doc:append(page)
+  local ok, bitmap = _G.pcall(function()
+    if ui:renderPage(doc, pno, 1, "png", filename, zoom, true, false) ~= false then
+      return ipe.readImage(filename, "png")
+    end
+  end)
+  doc:remove(pno)
+  _G.os.remove(filename)
+  if not ok or not bitmap then return end
+
+  local info = bitmap:info()
+  local image_half = 0.5*V(info.width, info.height)
+  return ipe.Image(box(-image_half, image_half), bitmap)
+end
+
+local function scaled_artwork(ui, object, candidate, style, center, available, pixel)
   local bounds = candidate.bounds
   local fit = math.min(available.x / bounds:width(), available.y / bounds:height())
   if not candidate.screen_scale then
@@ -443,7 +478,24 @@ local function scaled_artwork(object, candidate, style, center, available, pixel
     candidate.screen_scale = math.min(preferred, fit)
   end
   -- Keep the opening size in screen space. A window resize can reduce the available space.
-  local scale = pixel * math.min(candidate.screen_scale, fit)
+  local screen_scale = math.min(candidate.screen_scale, fit)
+  if candidate.decorated and ui and style.doc and screen_scale > 0 then
+    if candidate.decoration_scale ~= screen_scale then
+      -- Ipe lays out decorations in document coordinates. Apply card scaling through the render zoom.
+      local margin = (1/screen_scale)*V(1, 1)
+      local region = box(bounds:bottomLeft() - margin, bounds:topRight() + margin)
+      candidate.decorated_image = rasterize_artwork(ui, style.doc, style.view_map, object,
+                                                    region, screen_scale*decoration_samples)
+      candidate.decoration_scale = screen_scale
+    end
+    if candidate.decorated_image then
+      local copy = candidate.decorated_image:clone()
+      local unit = pixel/decoration_samples
+      copy:setMatrix(ipe.Matrix(unit, 0, 0, unit, center.x, center.y))
+      return copy
+    end
+  end
+  local scale = pixel * screen_scale
   if candidate.art_scale ~= scale or candidate.art_pixel ~= pixel then
     local metrics = { scale=scale, min_pen=minimum_preview_stroke * pixel }
     candidate.art = card_artwork(object, identity, identity, style, metrics,
@@ -488,7 +540,7 @@ local function untypeset_preview(ui, object, style)
   local opacity = mapped(style, "opacity", object:get("opacity"))
   opacity = tonumber(opacity) or style.sheets:find("opacity", opacity) or 1
   -- Ipe's 9-point screen font ignores object scaling. Render it at the desired size.
-  local label = render_raster_label(ui, line, preview_text_size*label_samples/9, ink_hex, opacity)
+  local label = ui and render_raster_label(ui, line, preview_text_size*label_samples/9, ink_hex, opacity)
   if label then return label.art, bounds(label.art), preview_text_size end
 
   local copy = ipe.Text({ stroke=object:get("stroke"), opacity=object:get("opacity") }, line, zero)
@@ -525,40 +577,19 @@ local function text_excerpt(ui, object, candidate, style, center, available, pix
 end
 
 local function preview_copy(ui, object, candidate, style, center, available, pixel)
+  -- Older attribute presets call the shared renderer without a UI argument.
+  if pixel == nil then
+    object, candidate, style, center, available, pixel = ui, object, candidate, style, center, available
+    ui = nil
+  end
   return text_excerpt(ui, object, candidate, style, center, available, pixel)
-    or scaled_artwork(object, candidate, style, center, available, pixel)
+    or scaled_artwork(ui, object, candidate, style, center, available, pixel)
 end
 
 local function render_artwork_image(model, copy, available, pixel)
   local half = (pixel/2)*available
-  local shape = rectangle(-half, half)
-  local clipped = ipe.Group({ copy })
-  clipped:setClip(shape)
-  local page = ipe.Page()
-  page:setViewMap(1, model:page():viewMap(model.vno))
-  page:insert(nil, clipped, nil, page:active(1))
-  -- A hidden BBOX layer keeps the raster centered on the artwork area.
-  page:addLayer("BBOX")
-  page:setVisible(1, "BBOX", false)
-  page:insert(nil, ipe.Path({ pathmode="filled", pen=0 }, shape), nil, "BBOX")
-
-  local doc, ui = model.doc, model.ui
-  local pno = #doc + 1
-  local filename = _G.os.tmpname()
-  -- Render with the original document's LaTeX resources. The renderer omits text guides.
-  doc:append(page)
-  local ok, bitmap = _G.pcall(function()
-    if ui:renderPage(doc, pno, 1, "png", filename, 1/pixel, true, false) ~= false then
-      return ipe.readImage(filename, "png")
-    end
-  end)
-  doc:remove(pno)
-  _G.os.remove(filename)
-  if not ok or not bitmap then return end
-
-  local info = bitmap:info()
-  local image_half = 0.5*V(info.width, info.height)
-  return ipe.Image(box(-image_half, image_half), bitmap)
+  return rasterize_artwork(model.ui, model.doc, model:page():viewMap(model.vno),
+                           copy, box(-half, half), 1/pixel)
 end
 
 function Tool:cardAtPointer(pos)
@@ -750,9 +781,9 @@ local function add_opacity(sheets, sheet, name, value)
   return name
 end
 
-local function artwork_style(sheets, page, view)
-  local style = { sheets=sheets, map={}, active_symbols={} }
-  for _, entry in ipairs(page:viewMap(view)) do
+local function artwork_style(sheets, page, view, doc)
+  local style = { sheets=sheets, map={}, active_symbols={}, view_map=page:viewMap(view), doc=doc }
+  for _, entry in ipairs(style.view_map) do
     local mapping = style.map[entry.kind] or {}
     mapping[entry.map] = entry.to
     style.map[entry.kind] = mapping
@@ -761,18 +792,18 @@ local function artwork_style(sheets, page, view)
 end
 
 local function artwork_bounds(object, style)
-  local extent = painted_bounds(object, identity, style, 1)
-  return extent:isEmpty() and bounds(object) or extent
+  local extent, decorated = painted_bounds(object, identity, style, 1)
+  return extent:isEmpty() and bounds(object) or extent, decorated
 end
 
 function Tool:measureCandidates()
-  local style = artwork_style(canvas_sheets(self.model), self.page, self.view)
+  local style = artwork_style(canvas_sheets(self.model), self.page, self.view, self.model.doc)
   self.candidates, self.art_style = {}, style
   for i, index in ipairs(self.targets) do
-    local extent = artwork_bounds(self.page[index], style)
+    local extent, decorated = artwork_bounds(self.page[index], style)
     local circle = circle_extent(extent, self.start)
     if extent:isEmpty() then extent = box(self.start, self.start) end
-    self.candidates[i] = { bounds=extent, circle=circle }
+    self.candidates[i] = { bounds=extent, circle=circle, decorated=decorated }
   end
 end
 

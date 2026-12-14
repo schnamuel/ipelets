@@ -361,10 +361,11 @@ function run(model, method)
     state = watch_canvas(model)
   end
   local object, cards = page[primary]:clone(), state.rendering
-  local style = cards.artwork_style(model.doc:sheets():clone(), page, model.vno)
-  local extent = cards.artwork_bounds(object, style)
+  local style = cards.artwork_style(model.doc:sheets():clone(), page, model.vno, model.doc)
+  local extent, decorated = cards.artwork_bounds(object, style)
   if extent:isEmpty() then extent:add(V(0, 0)) end
-  local slot = { object=object, attributes=saved_attributes(object, style), style=style, bounds=extent,
+  local slot = { object=object, attributes=saved_attributes(object, style), style=style,
+                 bounds=extent, decorated=decorated,
                  label=cards.render_label(model.ui, tostring(digit)) }
   if object:type() == "text" then
     local pixel = 1/model.ui:zoom()
