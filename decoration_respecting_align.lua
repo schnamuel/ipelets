@@ -11,20 +11,10 @@ V = ipe.Vector
 skip = 8.0
 
 ----------------------------------------------------------------------
-local function bbox(obj)
-   local box = ipe.Rect()
-   obj:addToBBox(box, ipe.Matrix(), true)
-   return box
-end
-
-function get_offset(model,obj)
-  local offsets = {}
-  local box = bbox(obj)
-  offsets[1] = box:top() - 200
-  offsets[2] = 100 - box:bottom()
-  offsets[3] = 100 - box:left()
-  offsets[4] = box:right() - 300
-  return offsets
+local function bbox(obj, matrix)
+  local box = ipe.Rect()
+  obj:addToBBox(box, matrix, false)
+  return box
 end
 
 function decoration_names(model)
@@ -39,23 +29,52 @@ function decoration_names(model)
    return res
 end
 
+local function decoration_bbox(group, parent, sheets)
+  local matrix = parent * group:matrix()
+  local transformations = group:get("transformations")
+  if transformations == "translations" then
+    matrix = ipe.Translation(matrix:translation())
+  elseif transformations == "rigid" then
+    local coeff = matrix:elements()
+    matrix = ipe.Translation(matrix:translation()) * ipe.Rotation(V(coeff[1], coeff[2]):angle())
+  end
+
+  local box = ipe.Rect()
+  for _, child in ipairs(group:elements()) do
+    if child:type() == "group" then
+      box:add(decoration_bbox(child, matrix, sheets))
+    end
+  end
+  local clip = group:clip()
+  if clip and not box:isEmpty() then
+    box:clipTo(bbox(ipe.Path({}, clip), matrix))
+  end
+
+  -- The group clips its children, and draws its own decoration outside that clip.
+  local name = group:get("decoration")
+  local symbol = name ~= "normal" and sheets:find("symbol", name)
+  if symbol then
+    local content = bbox(group, parent)
+    local template = bbox(symbol, ipe.Matrix())
+    if not content:isEmpty() and not template:isEmpty() then
+      -- Ipe stretches the decoration template around the group's content bounds.
+      box:add(V(content:left() + math.min(0, template:left() - 100),
+                content:bottom() + math.min(0, template:bottom() - 100)))
+      box:add(V(content:right() + math.max(0, template:right() - 300),
+                content:top() + math.max(0, template:top() - 200)))
+    end
+  end
+  return box
+end
+
 function adjusted_bbox(model, sel)
   local p = model:page()
   local box = p:bbox(sel)
-  local adj_box = {box:top(),box:bottom(),box:left(),box:right()}
   local obj = p[sel]
-  local deco = obj:get("decoration")
-  if obj:type() ~= "group" or deco == "normal" then
-    return adj_box
+  if obj:type() == "group" then
+    box:add(decoration_bbox(obj, ipe.Matrix(), model.doc:sheets()))
   end
-  local symbol = model.doc:sheets():find("symbol", deco)
-  if not symbol then return adj_box end
-  local offsets = get_offset(model, symbol)
-  adj_box[1] = adj_box[1] + offsets[1]
-  adj_box[2] = adj_box[2] - offsets[2]
-  adj_box[3] = adj_box[3] - offsets[3]
-  adj_box[4] = adj_box[4] + offsets[4]
-  return adj_box
+  return {box:top(), box:bottom(), box:left(), box:right()}
 end
 
 function get_baseline(p, prim)
