@@ -6,8 +6,8 @@ local white = { r=1, g=1, b=1 }
 local accent = { r=0.227, g=0.463, b=0.941 }
 local hover_fill = { r=0.925, g=0.945, b=0.984 }
 local card_stroke = { r=0.59, g=0.65, b=0.75 }
-local card_width, card_height, ring_margin = 80, 68, 14 -- screen pixels
-local preset_card_gap, picker_card_gap, picker_inner_gap = 8, 12, 42 -- screen pixels
+local card_width, ring_margin = 80, 14 -- screen pixels
+local picker_card_gap, picker_inner_gap = 12, 42 -- screen pixels
 local card_corner_radius = 5
 local minimum_preview_size = 20 -- screen pixels
 local minimum_preview_stroke = 2
@@ -577,19 +577,8 @@ local function text_excerpt(ui, object, candidate, style, center, available, pix
 end
 
 local function preview_copy(ui, object, candidate, style, center, available, pixel)
-  -- Older attribute presets call the shared renderer without a UI argument.
-  if pixel == nil then
-    object, candidate, style, center, available, pixel = ui, object, candidate, style, center, available
-    ui = nil
-  end
   return text_excerpt(ui, object, candidate, style, center, available, pixel)
     or scaled_artwork(ui, object, candidate, style, center, available, pixel)
-end
-
-local function render_artwork_image(model, copy, available, pixel)
-  local half = (pixel/2)*available
-  return rasterize_artwork(model.ui, model.doc, model:page():viewMap(model.vno),
-                           copy, box(-half, half), 1/pixel)
 end
 
 function Tool:cardAtPointer(pos)
@@ -833,14 +822,6 @@ local function insert_card(page, layer, center, half, pixel, scale, shadows, cir
   page:insert(nil, body, nil, layer)
   return shape, box(a, b)
 end
-
--- Shared with the attribute presets ipelet.
-card_rendering = {
-  size=V(card_width, card_height), gap=preset_card_gap, margin=ring_margin,
-  artwork_style=artwork_style, artwork_bounds=artwork_bounds, preview_copy=preview_copy,
-  render_artwork_image=render_artwork_image,
-  shadows=card_shadows, insert=insert_card, highlight=set_card_highlight, render_label=render_badge_label,
-}
 
 function Tool:setPreviewSheets(grid_sheets)
   local sheets = (grid_sheets or self.model.doc:sheets()):clone()
