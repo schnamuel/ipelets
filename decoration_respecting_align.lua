@@ -3,7 +3,7 @@ label = "decoration respecting align"
 revertOriginal = _G.revertOriginal
 
 about = [[
-This ipelet is a slight variation of the built in align ipelet that respects decorations
+This variation of the built-in align ipelet includes decorations and symbols in object bounds.
 ]]
 
 V = ipe.Vector
@@ -29,57 +29,116 @@ function decoration_names(model)
    return res
 end
 
-local function decoration_bbox(group, parent, sheets)
-  local matrix = parent * group:matrix()
-  local transformations = group:get("transformations")
+local function restrict_transform(matrix, transformations)
   if transformations == "translations" then
-    matrix = ipe.Translation(matrix:translation())
+    return ipe.Translation(matrix:translation())
   elseif transformations == "rigid" then
     local coeff = matrix:elements()
-    matrix = ipe.Translation(matrix:translation()) * ipe.Rotation(V(coeff[1], coeff[2]):angle())
+    return ipe.Translation(matrix:translation()) * ipe.Rotation(V(coeff[1], coeff[2]):angle())
   end
-
-  local box = ipe.Rect()
-  for _, child in ipairs(group:elements()) do
-    if child:type() == "group" then
-      box:add(decoration_bbox(child, matrix, sheets))
-    end
-  end
-  local clip = group:clip()
-  if clip and not box:isEmpty() then
-    box:clipTo(bbox(ipe.Path({}, clip), matrix))
-  end
-
-  -- The group clips its children, and draws its own decoration outside that clip.
-  local name = group:get("decoration")
-  local symbol = name ~= "normal" and sheets:find("symbol", name)
-  if symbol then
-    local content = bbox(group, parent)
-    local template = bbox(symbol, ipe.Matrix())
-    if not content:isEmpty() and not template:isEmpty() then
-      -- Ipe stretches the decoration template around the group's content bounds.
-      box:add(V(content:left() + math.min(0, template:left() - 100),
-                content:bottom() + math.min(0, template:bottom() - 100)))
-      box:add(V(content:right() + math.max(0, template:right() - 300),
-                content:top() + math.max(0, template:top() - 200)))
-    end
-  end
-  return box
+  return matrix
 end
 
-function adjusted_bbox(model, sel)
+local function object_bounds(sheets)
+  local symbols, active = {}, {}
+  local symbol_transforms
+
+  local function symbol_definition(name)
+    if symbols[name] == nil then
+      symbols[name] = sheets:find("symbol", name) or false
+    end
+    return symbols[name]
+  end
+
+  local function symbol_transform(name)
+    -- The cascade returns the symbol's object. The symbol wrapper's
+    -- transformation restriction is available in the stylesheet XML.
+    if not symbol_transforms then
+      symbol_transforms = {}
+      for i = 1, sheets:count() do
+        for attrs in sheets:sheet(i):xml():gmatch("<symbol%s+([^>]+)>") do
+          local key = attrs:match('^name="([^"]*)"')
+          if key and symbol_transforms[key] == nil then
+            symbol_transforms[key] = attrs:match('%s+transformations="([^"]*)"') or "affine"
+          end
+        end
+      end
+    end
+    return symbol_transforms[name]
+  end
+
+  local function bounds(obj, parent)
+    local kind = obj:type()
+    if kind == "reference" then
+      local name = obj:symbol()
+      local symbol = symbol_definition(name)
+      if not symbol or active[name] then return bbox(obj, parent) end
+
+      local matrix = parent * obj:matrix() * ipe.Translation(obj:position())
+      matrix = restrict_transform(matrix, obj:get("transformations"))
+      matrix = restrict_transform(matrix, symbol_transform(name))
+      local flags = name:match("%(([^()]*)%)$")
+      if flags and flags:find("x", 1, true) then
+        local size = sheets:find("symbolsize", obj:get("symbolsize"))
+        matrix = matrix * ipe.Matrix(size, 0, 0, size, 0, 0)
+      end
+
+      active[name] = true
+      local box = bounds(symbol, matrix)
+      active[name] = nil
+      return box
+    elseif kind ~= "group" then
+      return bbox(obj, parent)
+    end
+
+    local matrix = restrict_transform(parent * obj:matrix(), obj:get("transformations"))
+    local box = ipe.Rect()
+    for _, child in ipairs(obj:elements()) do
+      box:add(bounds(child, matrix))
+    end
+    local clip = obj:clip()
+    if clip and not box:isEmpty() then
+      box:clipTo(bbox(ipe.Path({}, clip), matrix))
+    end
+
+    -- Ipe positions a group's decoration from its native content bounds
+    -- and draws it outside the group's own clip.
+    local name = obj:get("decoration")
+    local symbol = name ~= "normal" and symbol_definition(name)
+    if symbol and not active[name] then
+      active[name] = true
+      local template = bounds(symbol, ipe.Matrix())
+      active[name] = nil
+      local content = bbox(obj, parent)
+      if not content:isEmpty() and not template:isEmpty() then
+        box:add(V(content:left() + math.min(0, template:left() - 100),
+                  content:bottom() + math.min(0, template:bottom() - 100)))
+        box:add(V(content:right() + math.max(0, template:right() - 300),
+                  content:top() + math.max(0, template:top() - 200)))
+      end
+    end
+    return box
+  end
+
+  return function(obj) return bounds(obj, ipe.Matrix()) end
+end
+
+local function adjusted_boxes(model)
   local p = model:page()
-  local box = p:bbox(sel)
-  local obj = p[sel]
-  if obj:type() == "group" then
-    box:add(decoration_bbox(obj, ipe.Matrix(), model.doc:sheets()))
+  local bounds = object_bounds(model.doc:sheets())
+  local boxes = {}
+  for i, obj, sel in p:objects() do
+    if sel then
+      local box = bounds(obj)
+      if box:isEmpty() then box = p:bbox(i) end
+      boxes[i] = {box:top(), box:bottom(), box:left(), box:right()}
+    end
   end
-  return {box:top(), box:bottom(), box:left(), box:right()}
+  return boxes
 end
 
-function get_baseline(p, prim)
-
-  local pref = p:bbox(prim):bottomLeft()
+function get_baseline(p, prim, box)
+  local pref = V(box[3], box[2])
   local pobj = p[prim]
   if pobj:type() == "text" then
     pref = pobj:matrix() * pobj:position() 
@@ -153,18 +212,19 @@ function simple_align(model, num)
   end
 
   local prim = p:primarySelection()
-  local p_adjusted = adjusted_bbox(model,prim)
-  local pref = get_baseline(p, prim)
+  local boxes = adjusted_boxes(model)
+  local p_adjusted = boxes[prim]
+  local pref = get_baseline(p, prim, p_adjusted)
 
   local moves = {}
   for _, i in ipairs(selection) do
-    local box = adjusted_bbox(model, i)
+    local box = boxes[i]
     local vx, vy = 0, 0
     if num == 1 then vy = p_adjusted[1] - box[1]
     elseif num == 2 then vy = p_adjusted[2] - box[2]
     elseif num == 3 then vx = p_adjusted[3] - box[3]
     elseif num == 4 then vx = p_adjusted[4] - box[4]
-    elseif num == 8 then vy = pref.y - get_baseline(p, i).y
+    elseif num == 8 then vy = pref.y - get_baseline(p, i, box).y
     else
       if num == 5 or num == 6 then vx = (p_adjusted[3]+p_adjusted[4]-box[3]-box[4])/2 end
       if num == 5 or num == 7 then vy = (p_adjusted[1]+p_adjusted[2]-box[1]-box[2])/2 end
@@ -203,9 +263,10 @@ function page_align(model, num)
    pbox:add(pref)
    pbox:add(pref + layout.papersize)
 
+   local boxes = adjusted_boxes(model)
    local moves = {}
    for _, i in ipairs(selection) do
-     local box = adjusted_bbox(model, i)
+     local box = boxes[i]
      local vx, vy = 0, 0
      if num == 1 then vy = layout.framesize.y - box[1]
      elseif num == 2 then vy = -box[2]
@@ -242,32 +303,32 @@ end
 
 ----------------------------------------------------------------------
 
-function ltr_skip(model, selection)
+function ltr_skip(boxes, selection)
   local dx = { 0 }
-  local xtarget = adjusted_bbox(model,selection[1])[4] + skip
+  local xtarget = boxes[selection[1]][4] + skip
   for i = 2,#selection do
     local j = selection[i]
-    local box = adjusted_bbox(model,j)
+    local box = boxes[j]
     dx[i] = xtarget - box[3]
     xtarget = xtarget + box[4] - box[3] + skip
   end
   return dx
 end
 
-function ltr_equal_gaps(model, selection)
+function ltr_equal_gaps(boxes, selection)
   local dx = { 0 }
   local total = 0.0
   for _,i in ipairs(selection) do 
-    local box = adjusted_bbox(model,i)
+    local box = boxes[i]
     total = total + box[4] - box[3]
   end
-  local skip = (adjusted_bbox(model,selection[#selection])[4]
-	    - adjusted_bbox(model,selection[1])[3] - total) / (#selection - 1)
+  local skip = (boxes[selection[#selection]][4]
+	    - boxes[selection[1]][3] - total) / (#selection - 1)
 
-  local xtarget = adjusted_bbox(model,selection[1])[4] + skip
+  local xtarget = boxes[selection[1]][4] + skip
   for i = 2,#selection-1 do
     local j = selection[i]
-    local box = adjusted_bbox(model,j)
+    local box = boxes[j]
     dx[i] = xtarget - box[3]
     xtarget = xtarget + box[4] - box[3] + skip
   end
@@ -275,11 +336,11 @@ function ltr_equal_gaps(model, selection)
   return dx
 end
 
-function ltr_grid(model, selection, doc)
+function ltr_grid(boxes, selection, doc)
   local dx = { 0 }
   local total = 0.0
   for _,i in ipairs(selection) do 
-    local box = adjusted_bbox(model, i)
+    local box = boxes[i]
     total = total + box[4] - box[3]
   end
   local frame = doc:sheets():find("layout").framesize
@@ -289,22 +350,22 @@ function ltr_grid(model, selection, doc)
   local xtarget = skip
   for i = 1,#selection do
     local j = selection[i]
-    local box = adjusted_bbox(model,j)
+    local box = boxes[j]
     dx[i] = xtarget - box[3]
     xtarget = xtarget + box[4] - box[3] + skip
   end
   return dx
 end
 
-function ltr_centers(model, selection)
+function ltr_centers(boxes, selection)
   local dx = { 0 }
-  local front = adjusted_bbox(model,selection[1])
-  local rear = adjusted_bbox(model,selection[#selection])
+  local front = boxes[selection[1]]
+  local rear = boxes[selection[#selection]]
   local fcenter = (front[3] + front[4]) / 2
   local rcenter = (rear[3] + rear[4]) / 2
   local step = (rcenter - fcenter) / (#selection - 1)
   for i = 2,#selection-1 do
-    local box = adjusted_bbox(model,selection[i])
+    local box = boxes[selection[i]]
     local center = (box[3] + box[4]) / 2
     dx[i] = (fcenter + (i-1) * step) - center
   end
@@ -312,28 +373,28 @@ function ltr_centers(model, selection)
   return dx
 end
 
-function ltr_left(model, selection)
+function ltr_left(boxes, selection)
   local dx = { 0 }
-  local front = adjusted_bbox(model, selection[1])
-  local rear = adjusted_bbox(model,selection[#selection])
+  local front = boxes[selection[1]]
+  local rear = boxes[selection[#selection]]
   local fleft = front[3]
   local step = (rear[3] - fleft) / (#selection - 1)
   for i = 2,#selection-1 do
-    local box = adjusted_bbox(model,selection[i])
+    local box = boxes[selection[i]]
     dx[i] = (fleft + (i-1) * step) - box[3]
   end
   dx[#selection] = 0
   return dx
 end
 
-function ltr_right(model, selection)
+function ltr_right(boxes, selection)
   local dx = { 0 }
-  local front = adjusted_bbox(model,selection[1])
-  local rear = adjusted_bbox(model,selection[#selection])
+  local front = boxes[selection[1]]
+  local rear = boxes[selection[#selection]]
   local fright = front[4]
   local step = (rear[4] - fright) / (#selection - 1)
   for i = 2,#selection-1 do
-    local box = adjusted_bbox(model,selection[i])
+    local box = boxes[selection[i]]
     dx[i] = (fright + (i-1) * step) - box[4]
   end
   dx[#selection] = 0
@@ -343,10 +404,10 @@ end
 function ltr(model, num)
   if not sequence_align_setup(model, num, "horizontal") then return end
 
-  local p = model:page()
   local selection = model:selection()
+  local boxes = adjusted_boxes(model)
   table.sort(selection, function (a,b)
-			  return (adjusted_bbox(model,a)[3] < adjusted_bbox(model,b)[3])
+			  return (boxes[a][3] < boxes[b][3])
 			end)
 
   if #selection == 1 or
@@ -354,7 +415,7 @@ function ltr(model, num)
     model.ui:explain("nothing to distribute")
     return
   end
-  local dx = methods[num].compute(model, selection, model.doc)
+  local dx = methods[num].compute(boxes, selection, model.doc)
 
   local moves = {}
   for i, objno in ipairs(selection) do
@@ -365,21 +426,21 @@ end
 
 ----------------------------------------------------------------------
 
-function ttb_skip(model, selection)
+function ttb_skip(boxes, selection)
   local dy = { 0 }
-  local box = adjusted_bbox(model, selection[1])
+  local box = boxes[selection[1]]
   local ytarget = box[2] - skip
   for i = 2,#selection do
     local j = selection[i]
-    box = adjusted_bbox(model, selection[i])
+    box = boxes[selection[i]]
     dy[i] = ytarget - box[1]
     ytarget = ytarget - box[1] + box[2] - skip
   end
   return dy
 end
 
-function btt_skip(model, selection)
-  local dy = ttb_skip(model,selection)
+function btt_skip(boxes, selection)
+  local dy = ttb_skip(boxes, selection)
   local diff = dy[#selection]
   for i =1,#selection do
     dy[i] = dy[i]-diff
@@ -387,21 +448,21 @@ function btt_skip(model, selection)
   return dy
 end
 
-function ttb_equal_gaps(model, selection)
+function ttb_equal_gaps(boxes, selection)
   local dy = { 0 }
   local total = 0.0
   for _,i in ipairs(selection) do 
-    local box = adjusted_bbox(model,i)
+    local box = boxes[i]
     total = total + box[1] - box[2]
    end
-  local skip = (adjusted_bbox(model,selection[1])[1]
-	    - adjusted_bbox(model,selection[#selection])[2]
+  local skip = (boxes[selection[1]][1]
+	    - boxes[selection[#selection]][2]
 	- total) / (#selection - 1)
 
-  local ytarget = adjusted_bbox(model,selection[1])[2] - skip
+  local ytarget = boxes[selection[1]][2] - skip
   for i = 2,#selection-1 do
     local j = selection[i]
-    local box = adjusted_bbox(model,j)
+    local box = boxes[j]
     dy[i] = ytarget - box[1]
     ytarget = ytarget - box[1] + box[2] - skip
   end
@@ -409,11 +470,11 @@ function ttb_equal_gaps(model, selection)
   return dy
 end
 
-function ttb_grid(model, selection, doc)
+function ttb_grid(boxes, selection, doc)
   local dy = {}
   local total = 0.0
   for _,i in ipairs(selection) do 
-    local box = adjusted_bbox(model, i)
+    local box = boxes[i]
     total = total + box[1] - box[2]
   end
   local frame = doc:sheets():find("layout").framesize
@@ -424,22 +485,22 @@ function ttb_grid(model, selection, doc)
   for k = 1,#selection do
     local i = #selection + 1 - k
     local j = selection[i]
-    local box = adjusted_bbox(model,j)
+    local box = boxes[j]
     dy[i] = ytarget - box[2]
     ytarget = ytarget + box[1] - box[2] + skip
   end
   return dy
 end
 
-function ttb_centers(model, selection)
+function ttb_centers(boxes, selection)
   local dy = { 0 }
-  local front = adjusted_bbox(model,selection[1])
-  local rear = adjusted_bbox(model,selection[#selection])
+  local front = boxes[selection[1]]
+  local rear = boxes[selection[#selection]]
   local fcenter = (front[1] + front[2]) / 2
   local rcenter = (rear[1] + rear[2]) / 2
   local step = (fcenter - rcenter) / (#selection - 1)
   for i = 2,#selection-1 do
-    local box = adjusted_bbox(model,selection[i])
+    local box = boxes[selection[i]]
     local center = (box[1] + box[2]) / 2
     dy[i] = (fcenter - (i-1) * step) - center
   end
@@ -448,28 +509,28 @@ function ttb_centers(model, selection)
 end
 
 
-function ttb_top(model, selection)
+function ttb_top(boxes, selection)
   local dy = { 0 }
-  local front = adjusted_bbox(model,selection[1])
-  local rear = adjusted_bbox(model,selection[#selection])
+  local front = boxes[selection[1]]
+  local rear = boxes[selection[#selection]]
   local ftop = front[1]
   local step = (ftop - rear[1]) / (#selection - 1)
   for i = 2,#selection-1 do
-    local box = adjusted_bbox(model,selection[i])
+    local box = boxes[selection[i]]
     dy[i] = (ftop - (i-1) * step) - box[1]
   end
   dy[#selection] = 0
   return dy
 end
 
-function ttb_bottom(model, selection)
+function ttb_bottom(boxes, selection)
   local dy = { 0 }
-  local front = adjusted_bbox(model,selection[1])
-  local rear = adjusted_bbox(model,selection[#selection])
+  local front = boxes[selection[1]]
+  local rear = boxes[selection[#selection]]
   local fbottom = front[2]
   local step = (fbottom - rear[2]) / (#selection - 1)
   for i = 2,#selection-1 do
-    local box = adjusted_bbox(model,selection[i])
+    local box = boxes[selection[i]]
     dy[i] = (fbottom - (i-1) * step) - box[2]
   end
   dy[#selection] = 0
@@ -479,10 +540,10 @@ end
 function ttb(model, num)
   if not sequence_align_setup(model, num, "vertical") then return end
 
-  local p = model:page()
   local selection = model:selection()
+  local boxes = adjusted_boxes(model)
   table.sort(selection, function (a,b)
-			  return (adjusted_bbox(model,a)[1] > adjusted_bbox(model,b)[1])
+			  return (boxes[a][1] > boxes[b][1])
 			end)
 
   if #selection == 1 or
@@ -490,7 +551,7 @@ function ttb(model, num)
     model.ui:explain("nothing to distribute")
     return
   end
-  local dy = methods[num].compute(model, selection, model.doc)
+  local dy = methods[num].compute(boxes, selection, model.doc)
 
   local moves = {}
   for i, objno in ipairs(selection) do

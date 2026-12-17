@@ -34,8 +34,9 @@ revertOriginal = _G.revertOriginal
 
 about = [[
 Slight adjustments to the ipe native "Goodies" ipelet
-Regular n-gon rotates the polygon such that one sight is parallel to the x-axis.
-The other functions all use the center of each singular object for the transformation instead of the center of the union of the objects.
+Regular n-gon creates a polygon with a horizontal side.
+Transformations use the center of each selected object.
+Precise bounding box draws a rectangle around the selection, including decorations and symbols.
 ]]
 
 V = ipe.Vector
@@ -211,6 +212,134 @@ function ngon(model)
 end
 
 
+-- The alignment ipelet uses the same bounds calculation.
+local function bbox(obj, matrix)
+  local box = ipe.Rect()
+  obj:addToBBox(box, matrix, false)
+  return box
+end
+
+local function restrict_transform(matrix, transformations)
+  if transformations == "translations" then
+    return ipe.Translation(matrix:translation())
+  elseif transformations == "rigid" then
+    local coeff = matrix:elements()
+    return ipe.Translation(matrix:translation()) * ipe.Rotation(V(coeff[1], coeff[2]):angle())
+  end
+  return matrix
+end
+
+local function object_bounds(sheets)
+  local symbols, active = {}, {}
+  local symbol_transforms
+
+  local function symbol_definition(name)
+    if symbols[name] == nil then
+      symbols[name] = sheets:find("symbol", name) or false
+    end
+    return symbols[name]
+  end
+
+  local function symbol_transform(name)
+    -- The cascade returns the symbol's object. The symbol wrapper's
+    -- transformation restriction is available in the stylesheet XML.
+    if not symbol_transforms then
+      symbol_transforms = {}
+      for i = 1, sheets:count() do
+        for attrs in sheets:sheet(i):xml():gmatch("<symbol%s+([^>]+)>") do
+          local key = attrs:match('^name="([^"]*)"')
+          if key and symbol_transforms[key] == nil then
+            symbol_transforms[key] = attrs:match('%s+transformations="([^"]*)"') or "affine"
+          end
+        end
+      end
+    end
+    return symbol_transforms[name]
+  end
+
+  local function bounds(obj, parent)
+    local kind = obj:type()
+    if kind == "reference" then
+      local name = obj:symbol()
+      local symbol = symbol_definition(name)
+      if not symbol or active[name] then return bbox(obj, parent) end
+
+      local matrix = parent * obj:matrix() * ipe.Translation(obj:position())
+      matrix = restrict_transform(matrix, obj:get("transformations"))
+      matrix = restrict_transform(matrix, symbol_transform(name))
+      local flags = name:match("%(([^()]*)%)$")
+      if flags and flags:find("x", 1, true) then
+        local size = sheets:find("symbolsize", obj:get("symbolsize"))
+        matrix = matrix * ipe.Matrix(size, 0, 0, size, 0, 0)
+      end
+
+      active[name] = true
+      local box = bounds(symbol, matrix)
+      active[name] = nil
+      return box
+    elseif kind ~= "group" then
+      return bbox(obj, parent)
+    end
+
+    local matrix = restrict_transform(parent * obj:matrix(), obj:get("transformations"))
+    local box = ipe.Rect()
+    for _, child in ipairs(obj:elements()) do
+      box:add(bounds(child, matrix))
+    end
+    local clip = obj:clip()
+    if clip and not box:isEmpty() then
+      box:clipTo(bbox(ipe.Path({}, clip), matrix))
+    end
+
+    -- Ipe positions a group's decoration from its native content bounds
+    -- and draws it outside the group's own clip.
+    local name = obj:get("decoration")
+    local symbol = name ~= "normal" and symbol_definition(name)
+    if symbol and not active[name] then
+      active[name] = true
+      local template = bounds(symbol, ipe.Matrix())
+      active[name] = nil
+      local content = bbox(obj, parent)
+      if not content:isEmpty() and not template:isEmpty() then
+        box:add(V(content:left() + math.min(0, template:left() - 100),
+                  content:bottom() + math.min(0, template:bottom() - 100)))
+        box:add(V(content:right() + math.max(0, template:right() - 300),
+                  content:top() + math.max(0, template:top() - 200)))
+      end
+    end
+    return box
+  end
+
+  return function(obj) return bounds(obj, ipe.Matrix()) end
+end
+
+function preciseBoundingBox(model)
+  local p = model:page()
+  if not p:hasSelection() then
+    model.ui:explain("no selection")
+    return
+  end
+
+  local bounds = object_bounds(model.doc:sheets())
+  local box = ipe.Rect()
+  for _, obj, sel in p:objects() do
+    if sel then box:add(bounds(obj)) end
+  end
+  if box:isEmpty() then
+    model.ui:explain("selection has no bounding box")
+    return
+  end
+
+  local bl, tr = box:bottomLeft(), box:topRight()
+  local tl, br = V(bl.x, tr.y), V(tr.x, bl.y)
+  local shape = { type="curve", closed=true,
+    { type="segment", bl, tl },
+    { type="segment", tl, tr },
+    { type="segment", tr, br },
+  }
+  model:creation("create precise bounding box", ipe.Path(model.attributes, { shape }))
+end
+
 methods = {
   { label = "Mirror horizontal", run=preciseTransform },
   { label = "Mirror vertical", run=preciseTransform },
@@ -222,6 +351,7 @@ methods = {
   { label = "Precise rotate", run=preciseTransform },
   { label = "Precise stretch", run=preciseTransform },
   { label = "Regular n-Gon", run=ngon },
+  { label = "Precise bounding box", run=preciseBoundingBox },
 }
 
 ----------------------------------------------------------------------
